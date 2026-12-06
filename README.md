@@ -22,6 +22,8 @@ pnpm build
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
+Cargo defaults to one build job to reduce peak memory during native compilation. On machines with memory to spare, set `CARGO_BUILD_JOBS` to build more crates in parallel.
+
 ## Project format
 
 Each project is a custom binary `.mtrpack` container with a fixed header, two recovery checkpoints, independently compressed objects, and a MessagePack content index. BLAKE3 content hashes provide integrity checks and resource deduplication. Updates append changed objects and a new index, then switch the active checkpoint. See [`docs/mtrpack-format-v1.md`](docs/mtrpack-format-v1.md) for the version 1 layout.

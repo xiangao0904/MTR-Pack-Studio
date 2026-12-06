@@ -7,7 +7,7 @@ edition = "2021"
 
 [lib]
 name = "mtr_pack_studio_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -31,3 +31,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[profile.dev.package.mtr-pack-studio]
+debug = "line-tables-only"

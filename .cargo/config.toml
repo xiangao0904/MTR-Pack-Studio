@@ -1,0 +1,3 @@
+[build]
+# Limit peak memory when building the desktop app and its native dependencies.
+jobs = 1
