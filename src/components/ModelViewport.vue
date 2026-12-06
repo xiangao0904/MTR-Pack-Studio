@@ -15,6 +15,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { getModelPreview, getModelAsset, type RailDefinition, type MaterialBinding, type MaterialProperties, type RenderStage } from '../lib/projects'
 import { t } from '../i18n'
 import { ThumbnailRefreshTracker } from '../lib/thumbnail-refresh'
+import { PreviewModelCache } from '../lib/preview-model-cache'
 
 export interface PreviewTransform { translation: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] }
 export interface PreviewLayer { transform?: PreviewTransform; partTransforms?: Record<string, PreviewTransform>; renderStage?: RenderStage; partRenderStages?: Record<string,RenderStage>; key: string; assetId: string; layerId: string; carriageId: string; visible: boolean; z: number; reversed: boolean; bogieOffset: number; flipV: boolean; legacyUvCorrection?: boolean; hiddenParts: string[]; bindings: MaterialBinding[] }
@@ -42,12 +43,13 @@ let environment: PreviewEnvironment | undefined
 let environmentMap: PreviewEnvironmentMap | undefined
 let skyTimer: number | undefined
 let activeSettings: ViewportSettings | undefined
-let selectedObject: THREE.Object3D | undefined
 let orthoHeight = 20
 let perspectivePose: {position: THREE.Vector3; target: THREE.Vector3; zoom: number} | undefined
 let controls: OrbitControls | undefined
 let resize: ResizeObserver | undefined
-let frame = 0
+let frame: number | undefined
+let previousFrameTime: number | undefined
+const orbitDamping = 0.05
 const previewRoot = new THREE.Group()
 let railSource: THREE.Group | undefined
 let railSourceKey = ''
@@ -65,18 +67,66 @@ let activeContentSignature = ''
 let minecraftFramed = false
 let cameraTween: {start: number; fromPosition: THREE.Vector3; toPosition: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromHeight: number; toHeight: number} | undefined
 let lightingTween: {start: number; from: PreviewLightingMood; to: PreviewLightingMood} | undefined
+function requestRender() {
+  if (disposed || !pipeline || frame !== undefined) return
+  frame = requestAnimationFrame(renderFrame)
+}
+
+function renderFrame(now: number) {
+  const activeCamera = camera
+  if (disposed || !activeCamera) { frame = undefined; return }
+
+  advanceCameraTween(now)
+  if (lightingTween && environment) {
+    const { start, from, to } = lightingTween
+    const progress = Math.min(1, (now - start) / 260)
+    environment.blendLighting(from, to, 1 - Math.pow(1 - progress, 3))
+    if (progress === 1) lightingTween = undefined
+  }
+  let settling = false
+  if (controls) {
+    // Keep the damping duration consistent when the renderer misses frames.
+    const elapsed = previousFrameTime === undefined ? 1000 / 60 : Math.min(200, now - previousFrameTime)
+    controls.dampingFactor = 1 - Math.pow(1 - orbitDamping, elapsed * 60 / 1000)
+    settling = controls.update()
+    controls.dampingFactor = orbitDamping
+  }
+  updateOrientation()
+  updateAdaptiveWireframe()
+  frame = undefined
+  pipeline?.render()
+  const animating = settling || cameraTween || lightingTween
+  previousFrameTime = animating ? now : undefined
+  if (animating) requestRender()
+}
+
+function stopRendering() {
+  if (frame !== undefined) cancelAnimationFrame(frame)
+  frame = undefined
+  previousFrameTime = undefined
+}
+
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 const requestedThumbnails = new Map<string, string>()
 const thumbnailRefresh = new ThumbnailRefreshTracker()
 let pointerStart = new THREE.Vector2()
-const byteCache = new Map<string, Promise<ArrayBuffer>>()
-const parsedCache = new Map<string, Promise<THREE.Group>>()
+// This budget covers parsed buffers and decoded images. The active scene may exceed it.
+const parsedCache = new PreviewModelCache<THREE.Group>(16, 128 * 1024 * 1024, disposeObject)
 const contentCache = new Map<string, THREE.Group>()
+const loadingContent = new Set<THREE.Group>()
+const contentModels = new WeakMap<THREE.Group, Map<string, ReturnType<typeof parsedCache.acquire>>>()
 const ownedGeometries = new WeakSet<THREE.BufferGeometry>()
+const ownedMaterials = new WeakSet<THREE.Material>()
 let thumbnailTimer: number | undefined
 
 function textureBindings(bindings: MaterialBinding[]): MaterialBinding[] {
-  return bindings.map(binding => ({materialId:binding.materialId,textureAssetId:binding.textureAssetId,properties:binding.properties?.maps?{maps:binding.properties.maps}:undefined}))
+  return bindings
+    .filter(binding => binding.textureAssetId || Object.keys(binding.properties?.maps ?? {}).length > 0)
+    .map(binding => ({
+      materialId: binding.materialId,
+      textureAssetId: binding.textureAssetId,
+      properties: binding.properties?.maps ? { maps: binding.properties.maps } : undefined,
+    }))
 }
 function contentSignature() {
   return JSON.stringify([props.assets.map(asset=>({...asset,bindings:textureBindings(asset.bindings)})),props.vehicleLightsOn])
@@ -123,19 +173,24 @@ function applyMaterialOverrides() {
   applyWireframeMaterials()
 }
 
-function disposeCachedContent(root: THREE.Object3D) {
+function disposeCachedContent(root: THREE.Group) {
   const materials = new Set<THREE.Material>()
   const geometries = new Set<THREE.BufferGeometry>()
   root.traverse(object => {
     if (!(object instanceof THREE.Mesh)) return
     if (ownedGeometries.has(object.geometry)) geometries.add(object.geometry)
-    for (const material of Array.isArray(object.material) ? object.material : [object.material]) materials.add(material)
+    for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+      if (ownedMaterials.has(material)) materials.add(material)
+    }
   })
   materials.forEach(material => material.dispose())
   geometries.forEach(geometry => geometry.dispose())
+  for (const model of contentModels.get(root)?.values() ?? []) model.release()
+  contentModels.delete(root)
+  root.clear()
 }
 
-function disposeObject(root: THREE.Object3D) {
+function objectResources(root: THREE.Object3D) {
   const geometries = new Set<THREE.BufferGeometry>()
   const materials = new Set<THREE.Material>()
   const textures = new Set<THREE.Texture>()
@@ -148,10 +203,60 @@ function disposeObject(root: THREE.Object3D) {
       }
     }
   })
+  return { geometries, materials, textures }
+}
+
+function disposeObject(root: THREE.Object3D) {
+  const { geometries, materials, textures } = objectResources(root)
+  const bitmaps = new Set<ImageBitmap>()
   geometries.forEach(geometry => geometry.dispose())
   materials.forEach(material => material.dispose())
-  textures.forEach(texture => texture.dispose())
+  for (const texture of textures) {
+    if (typeof ImageBitmap !== 'undefined' && texture.image instanceof ImageBitmap) bitmaps.add(texture.image)
+    texture.dispose()
+  }
+  bitmaps.forEach(bitmap => bitmap.close())
 }
+
+function previewBytes(model: THREE.Group) {
+  const { geometries, textures } = objectResources(model)
+  const buffers = new Set<ArrayBufferLike>()
+  const images = new Set<{ width: number; height: number }>()
+  for (const geometry of geometries) {
+    for (const attribute of Object.values(geometry.attributes)) {
+      buffers.add(attribute instanceof THREE.InterleavedBufferAttribute ? attribute.data.array.buffer : attribute.array.buffer)
+    }
+    if (geometry.index) buffers.add(geometry.index.array.buffer)
+  }
+  for (const texture of textures) {
+    const image = texture.image as { width?: number; height?: number } | undefined
+    if (image?.width && image.height) images.add(image as { width: number; height: number })
+  }
+  let bytes = 0
+  for (const buffer of buffers) bytes += buffer.byteLength
+  for (const image of images) bytes += image.width * image.height * 4
+  return bytes
+}
+
+function disposePreviewCache() {
+  if (content) previewRoot.remove(content)
+  const groups = new Set([...contentCache.values(), ...loadingContent])
+  if (content) groups.add(content)
+  parsedCache.close()
+  for (const group of groups) disposeCachedContent(group)
+  contentCache.clear()
+  loadingContent.clear()
+  content = undefined
+}
+
+function releaseSupersededContent(current: THREE.Group) {
+  for (const group of loadingContent) {
+    if (group === current) continue
+    loadingContent.delete(group)
+    disposeCachedContent(group)
+  }
+}
+
 async function rebuild() {
   if (!scene) return
   const version = ++generation
@@ -161,22 +266,37 @@ async function rebuild() {
   const group = cached ?? new THREE.Group()
   let complete = true
   if (!cached) try {
+    const models = new Map<string, ReturnType<typeof parsedCache.acquire>>()
+    contentModels.set(group, models)
+    loadingContent.add(group)
     let completed=0
-    const results = await Promise.allSettled(props.assets.map(async asset => {
+    const tasks = props.assets.map(async asset => {
       const previewBindings=textureBindings(asset.bindings)
       const cacheKey = JSON.stringify([asset.assetId, previewBindings])
-      if (!byteCache.has(cacheKey)) byteCache.set(cacheKey, getModelPreview(asset.assetId, previewBindings).catch(error => { byteCache.delete(cacheKey); throw error }))
-      if (!parsedCache.has(cacheKey)) parsedCache.set(cacheKey, (async () => {
-        const gltf = await new GLTFLoader().parseAsync(await byteCache.get(cacheKey)!, '')
-        prepareMaterialTextures(gltf.scene)
-        return gltf.scene
-      })().catch(error => { parsedCache.delete(cacheKey); throw error }))
-      const model = (await parsedCache.get(cacheKey)!).clone(true)
+      let source = models.get(cacheKey)
+      if (!source) {
+        source = parsedCache.acquire(cacheKey, async () => {
+          const bytes = await getModelPreview(asset.assetId, previewBindings)
+          const { scene: model } = await new GLTFLoader().parseAsync(bytes, '')
+          prepareMaterialTextures(model)
+          return { model, bytes: Math.max(bytes.byteLength, previewBytes(model)) }
+        })
+        models.set(cacheKey, source)
+      }
+      const parsed = await source.ready
+      if (disposed || version !== generation) return
+      const model = parsed.clone(true)
       const instance = new THREE.Group(); instance.position.z = asset.z; instance.rotation.y = asset.reversed ? Math.PI : 0
       const offset = new THREE.Group(); offset.position.z = asset.bogieOffset
       applyTransform(model, asset.transform)
       model.userData.isLayerRoot = true
       model.visible = asset.visible
+      // Imported documents use the pack's reflected X axis. Undo that reflection
+      // at the preview boundary so labels and asymmetric details match the source model.
+      const coordinateFrame = new THREE.Group()
+      coordinateFrame.scale.x = -1
+      coordinateFrame.add(model)
+      offset.add(coordinateFrame); instance.add(offset); group.add(instance)
       const flipped = new Map<THREE.BufferGeometry, THREE.BufferGeometry>()
       model.traverse(object => {
         object.userData.instanceKey = asset.key; object.userData.layerId = asset.layerId; object.userData.carriageId = asset.carriageId
@@ -198,6 +318,7 @@ async function rebuild() {
           const stage = asset.partRenderStages?.[object.userData.partId] || asset.renderStage || 'EXTERIOR'
           const configure = (source: THREE.Material) => {
             const material = source.clone()
+            ownedMaterials.add(material)
             if (material instanceof THREE.MeshStandardMaterial) {
               material.wireframe = props.wireframe
               if (stage === 'INTERIOR_TRANSLUCENT' || stage === 'ALWAYS_ON_LIGHT') { material.transparent = true; material.depthWrite = false }
@@ -213,19 +334,16 @@ async function rebuild() {
           object.material = Array.isArray(object.material) ? object.material.map(configure) : configure(object.material)
         }
       })
-      // Imported documents use the pack's reflected X axis. Undo that reflection
-      // at the preview boundary so labels and asymmetric details match the source model.
-      const coordinateFrame = new THREE.Group()
-      coordinateFrame.scale.x = -1
-      coordinateFrame.add(model)
-      offset.add(coordinateFrame); instance.add(offset); group.add(instance)
-    }).map(task=>task.finally(()=>{if(version===generation)emit('progress',++completed,props.assets.length)})))
+    }).map(task=>task.finally(()=>{if(version===generation)emit('progress',++completed,props.assets.length)}))
+    releaseSupersededContent(group)
+    const results = await Promise.allSettled(tasks)
     const failure = results.find(result => result.status === 'rejected')
     if (failure?.status === 'rejected') throw failure.reason
   } catch (cause) { complete = false; if (version === generation) emit('error', cause instanceof Error ? cause.message : String(cause)) }
+  if (cached) releaseSupersededContent(group)
+  loadingContent.delete(group)
   if (disposed || version !== generation) { if (!cached) disposeCachedContent(group); return }
   if (!cached && complete) contentCache.set(signature,group)
-  selectedObject = undefined
   const previous = content
   if (previous) previewRoot.remove(previous)
   content = group; previewRoot.add(content)
@@ -240,12 +358,13 @@ async function rebuild() {
   if(renderer)filterModelTextures(content,renderer.capabilities.getMaxAnisotropy(),props.settings?.pixelTextures)
   if(renderer) renderer.shadowMap.needsUpdate=true
   updateSelection()
-  while (contentCache.size > 4) {
-    const oldest = contentCache.keys().next().value
-    if (!oldest) break
-    const stale = contentCache.get(oldest)!
-    contentCache.delete(oldest)
-    if (stale !== content) { environment?.releaseObjects(stale);pipeline?.clearMaterials();disposeCachedContent(stale) }
+  for (const [key, stale] of contentCache) {
+    if (contentCache.size <= 4 && !parsedCache.overBudget) break
+    if (stale === content) continue
+    contentCache.delete(key)
+    environment?.releaseObjects(stale)
+    pipeline?.clearMaterials()
+    disposeCachedContent(stale)
   }
   if (!hasFramedContent && (props.assets.length || props.guides.length)) {
     frameContent(false)
@@ -311,6 +430,7 @@ async function rebuildRails() {
     if (oldSource && oldSource !== railSource) disposeObject(oldSource)
     railCoverageKey = coverageKey
     if(renderer){filterModelTextures(previewRoot,renderer.capabilities.getMaxAnisotropy(),props.settings?.pixelTextures);renderer.shadowMap.needsUpdate=true}
+    requestRender()
   } catch (cause) {
     if (replacement) disposeObject(replacement)
     if (disposed || version !== railGeneration) return
@@ -329,6 +449,7 @@ function rebuildGuides() {
     const outline=new THREE.LineLoop(shape,new THREE.LineBasicMaterial({color:0x78c7ef}));outline.position.z=guide.z;guides.add(outline)
   }
   scene.add(guides)
+  requestRender()
 }
 function contentBounds() {
   content?.updateWorldMatrix(true, true)
@@ -379,23 +500,31 @@ function frameContent(animate = true) {
     camera.position.copy(fromPosition); controls.target.copy(fromTarget); orthoHeight = fromHeight; updateProjection(); camera.lookAt(fromTarget)
     cameraTween = {start: performance.now(), fromPosition, toPosition, fromTarget, toTarget, fromHeight, toHeight}
   }
+  requestRender()
 }
 function changeCamera() {
   if (!renderer) return
   cameraTween = undefined
   const oldTarget = controls?.target.clone() ?? new THREE.Vector3()
   if (camera instanceof THREE.PerspectiveCamera && controls) perspectivePose = {position: camera.position.clone(), target: oldTarget.clone(), zoom: camera.zoom}
-  controls?.dispose()
+  disposeControls()
   camera = props.cameraView && props.cameraView !== 'perspective' ? new THREE.OrthographicCamera(-10,10,10,-10,.01,10000) : new THREE.PerspectiveCamera(45,1,.01,10000)
   camera.position.set(8,4,12)
   pipeline?.setCamera(camera)
   controls = new OrbitControls(camera,renderer.domElement); controls.enableDamping = true
+  controls.dampingFactor = orbitDamping
+  controls.addEventListener('change', requestRender)
   controls.enableRotate = camera instanceof THREE.PerspectiveCamera; controls.target.copy(oldTarget)
   if (camera instanceof THREE.PerspectiveCamera && perspectivePose) {
     camera.position.copy(perspectivePose.position); camera.zoom = perspectivePose.zoom
     controls.target.copy(perspectivePose.target); camera.lookAt(controls.target)
     updateProjection(); controls.update()
   } else { updateProjection(); frameContent(false) }
+  requestRender()
+}
+function disposeControls() {
+  controls?.removeEventListener('change', requestRender)
+  controls?.dispose()
 }
 function captureThumbnail(carriageId: string, signature: string) {
   if (!renderer || !content) return
@@ -419,6 +548,7 @@ function captureThumbnail(carriageId: string, signature: string) {
     renderer.setPixelRatio(ratio);renderer.setSize(size.x,size.y,false);renderer.shadowMap.needsUpdate=true
     if(content)filterModelTextures(content,renderer.capabilities.getMaxAnisotropy(),props.settings?.pixelTextures)
     thumbEnvironment?.dispose();thumbPipeline?.dispose();thumbMap?.dispose()
+    requestRender()
   }
   if(data)emit('thumbnail', carriageId, signature, Uint8Array.from(atob(data.split(',')[1]!), character => character.charCodeAt(0)))
 }
@@ -470,6 +600,7 @@ function scheduleMinecraftReflections() {
       environment.setEnvironmentMap(environmentMap.captureMinecraftScene(scene,environment.reflectionCapturePosition(),hidden),environmentMap.background)
       environment.refreshEnvironment()
     } catch(cause) { emit('error',cause instanceof Error?cause.message:String(cause)) }
+    requestRender()
   },120)
 }
 function updateViewportSettings() {
@@ -492,8 +623,10 @@ function updateViewportSettings() {
       const latest=normalizeViewportSettings(props.renderMode,props.settings)
       environment.setEnvironmentMap(environmentMap.update(props.renderMode,latest),environmentMap.background)
       environment.refreshEnvironment()
+      requestRender()
     },120)
   }
+  requestRender()
 }
 const wireframeBase = new WeakMap<THREE.Material, {opacity: number; transparent: boolean; depthWrite: boolean}>()
 const lastWireCamera = new THREE.Matrix4()
@@ -520,6 +653,7 @@ function applyWireframeMaterials() {
       material.opacity = base.opacity
     }
   })
+  requestRender()
 }
 const wireCenter = new THREE.Vector3()
 function updateAdaptiveWireframe() {
@@ -553,29 +687,40 @@ function updateAdaptiveWireframe() {
   })
 }
 function updateWireframe() { const settings=normalizeViewportSettings(props.renderMode,props.settings);pipeline?.setIndirect(props.wireframe?0:settings.indirectIntensity*(props.renderMode==='minecraft'?minecraftAtmosphere(settings).illumination:1));pipeline?.clearMaterials();pipeline?.setAO(props.settings?.ambientOcclusion !== false && !props.wireframe); if(renderer)renderer.shadowMap.needsUpdate=true;applyWireframeMaterials() }
+function findSelectedObject(): THREE.Object3D | undefined {
+  if (!props.selectedLayer) return
+  let match: THREE.Object3D | undefined
+  content?.traverseVisible(object => {
+    if (match || object.userData.layerId !== props.selectedLayer) return
+    if (props.selectedInstanceKey && object.userData.instanceKey !== props.selectedInstanceKey) return
+    if (props.selectedPart ? object.userData.partId === props.selectedPart : object.userData.isLayerRoot) match = object
+  })
+  return match
+}
+
 function updateSelection() {
   if (!scene) return
-  selectedObject = undefined
-  if (selection) {scene.remove(selection); disposeObject(selection)} selection = undefined
-  content?.traverse(object => {
-    if (selectedObject || !isVisible(object) || object.userData.layerId !== props.selectedLayer) return
-    if (props.selectedInstanceKey && object.userData.instanceKey !== props.selectedInstanceKey) return
-    if (props.selectedPart ? object.userData.partId === props.selectedPart : object.userData.isLayerRoot) selectedObject = object
-  })
-  if (selectedObject) {
-    selection = new THREE.Box3Helper(new THREE.Box3(),0xe0e3e9); scene.add(selection); updateSelectionBounds()
+  if (selection) {
+    scene.remove(selection)
+    disposeObject(selection)
+    selection = undefined
   }
-}
-function updateSelectionBounds() {
-  if (!selection || !selectedObject) return
-  selectedObject.updateWorldMatrix(true, true)
-  selection.box.makeEmpty()
-  selectedObject.traverse(object => {
-    if (!(object instanceof THREE.Mesh) || !isVisible(object)) return
-    if (!object.geometry.boundingBox) object.geometry.computeBoundingBox()
-    if (object.geometry.boundingBox) selection!.box.union(object.geometry.boundingBox.clone().applyMatrix4(object.matrixWorld))
-  })
-  selection.visible = !selection.box.isEmpty()
+  const selectedObject = findSelectedObject()
+  if (selectedObject) {
+    const bounds = new THREE.Box3()
+    const meshBounds = new THREE.Box3()
+    selectedObject.updateWorldMatrix(true, true)
+    selectedObject.traverseVisible(object => {
+      if (!(object instanceof THREE.Mesh)) return
+      if (!object.geometry.boundingBox) object.geometry.computeBoundingBox()
+      if (object.geometry.boundingBox) bounds.union(meshBounds.copy(object.geometry.boundingBox).applyMatrix4(object.matrixWorld))
+    })
+    if (!bounds.isEmpty()) {
+      selection = new THREE.Box3Helper(bounds, 0xe0e3e9)
+      scene.add(selection)
+    }
+  }
+  requestRender()
 }
 function isVisible(object: THREE.Object3D): boolean { return object.visible && (!object.parent || isVisible(object.parent)) }
 function pointerDown(event:PointerEvent){pointerStart.set(event.clientX,event.clientY)}
@@ -609,8 +754,18 @@ onMounted(()=>{
   environment = new PreviewEnvironment(scene, undefined, pipeline.lighting); updateEnvironment()
   grid=new THREE.GridHelper(100,100,0x42454b,0x26292e);grid.visible=props.showGrid;scene.add(grid)
   renderer.domElement.addEventListener('click',click);renderer.domElement.addEventListener('pointerdown',pointerDown);renderer.domElement.addEventListener('pointerdown',cancelCameraTween);renderer.domElement.addEventListener('wheel',cancelCameraTween)
-  resize=new ResizeObserver(()=>{if(!host.value||!renderer||!camera)return;const{clientWidth,clientHeight}=host.value;renderer.setSize(clientWidth,clientHeight,false);pipeline?.setSize(clientWidth,clientHeight,renderer.getPixelRatio());updateProjection()});resize.observe(host.value)
-  const animate=(now:number)=>{frame=requestAnimationFrame(animate);advanceCameraTween(now);if(lightingTween&&environment){const tween=lightingTween,progress=Math.min(1,(now-tween.start)/260);environment.blendLighting(tween.from,tween.to,1-Math.pow(1-progress,3));if(progress===1)lightingTween=undefined}controls?.update();updateOrientation();updateSelectionBounds();updateAdaptiveWireframe();if(scene&&camera)pipeline?.render()};frame=requestAnimationFrame(animate);rebuildGuides();void rebuild();void rebuildRails()
+  resize = new ResizeObserver(() => {
+    if (!host.value || !renderer || !camera) return
+    const { clientWidth, clientHeight } = host.value
+    renderer.setSize(clientWidth, clientHeight, false)
+    pipeline?.setSize(clientWidth, clientHeight, renderer.getPixelRatio())
+    updateProjection()
+    requestRender()
+  })
+  resize.observe(host.value)
+  rebuildGuides()
+  void rebuild()
+  void rebuildRails()
 })
 watch(contentSignature,()=>void rebuild())
 watch(scalarSignature,()=>{applyMaterialOverrides();observeThumbnail()})
@@ -620,11 +775,14 @@ watch(()=>[props.showRails,JSON.stringify(props.previewRail),props.builtInRailId
 watch(()=>props.groundHeight,updateEnvironment)
 watch(()=>[props.selectedPart,props.selectedLayer,props.selectedInstanceKey],updateSelection)
 watch(()=>props.cameraView,changeCamera)
-watch(()=>props.showGrid,value=>{if(grid)grid.visible=value})
+watch(()=>props.showGrid, value => {
+  if (grid) grid.visible = value
+  requestRender()
+})
 watch(()=>props.wireframe,updateWireframe)
 watch(()=>props.settings,updateViewportSettings,{deep:true})
 watch(()=>props.renderMode,()=>{const from=environment?.lightingMood();updateEnvironment();const to=environment?.lightingMood();if(from&&to&&!reducedMotion()){lightingTween={start:performance.now(),from,to};environment?.blendLighting(from,to,0);modeTransitionKey.value++}updateWireframe();if(props.renderMode === 'minecraft' && !minecraftFramed)frameContent()})
-onBeforeUnmount(()=>{disposed=true;generation++;railGeneration++;if(skyTimer!==undefined)clearTimeout(skyTimer);if(thumbnailTimer!==undefined)clearTimeout(thumbnailTimer);cancelAnimationFrame(frame);resize?.disconnect();controls?.dispose();pipeline?.dispose();environment?.dispose();environmentMap?.dispose();if(content)previewRoot.remove(content);for(const cached of contentCache.values())disposeCachedContent(cached);if(content&&![...contentCache.values()].includes(content))disposeCachedContent(content);contentCache.clear();for(const parsed of parsedCache.values())void parsed.then(disposeObject).catch(()=>{});parsedCache.clear();if(rails)previewRoot.remove(rails);if(railSource)disposeObject(railSource);if(scene)disposeObject(scene);byteCache.clear();renderer?.domElement.removeEventListener('pointerdown',cancelCameraTween);renderer?.domElement.removeEventListener('wheel',cancelCameraTween);renderer?.dispose();renderer?.domElement.remove()})
+onBeforeUnmount(()=>{disposed=true;generation++;railGeneration++;if(skyTimer!==undefined)clearTimeout(skyTimer);if(thumbnailTimer!==undefined)clearTimeout(thumbnailTimer);stopRendering();resize?.disconnect();disposeControls();pipeline?.dispose();environment?.dispose();environmentMap?.dispose();disposePreviewCache();if(rails)previewRoot.remove(rails);if(railSource)disposeObject(railSource);if(scene)disposeObject(scene);renderer?.domElement.removeEventListener('pointerdown',cancelCameraTween);renderer?.domElement.removeEventListener('wheel',cancelCameraTween);renderer?.dispose();renderer?.domElement.remove()})
 defineExpose({fitView:()=>frameContent()})
 </script>
 <template><div ref="host" class="model-viewport"><div v-if="modeTransitionKey" :key="modeTransitionKey" class="viewport-mode-wash" aria-hidden="true"/><svg class="orientation" viewBox="-45 -45 90 90" aria-hidden="true"><g v-for="axis in orientationAxes" :key="axis.name" :stroke="axis.color" :fill="axis.color"><line x1="0" y1="0" :x2="axis.x" :y2="axis.y" stroke-width="1.6"/><text :x="axis.x * 1.3" :y="axis.y * 1.3 + 4" text-anchor="middle" stroke="none">{{ axis.name }}</text></g></svg><div v-if="!assets.length" class="viewport-empty">{{ t('previewEmpty') }}</div></div></template>
