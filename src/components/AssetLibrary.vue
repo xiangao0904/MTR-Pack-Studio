@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, type Directive } from 'vue'
 import { Box, Image as ImageIcon, Plus, Search, Trash2, Upload } from '@lucide/vue'
 import ModelViewport, { type PreviewLayer } from './ModelViewport.vue'
 import LoadingProgress from './LoadingProgress.vue'
 import { t } from '../i18n'
-import { analyzeModelImport, chooseModelDependency, chooseModelFile, chooseTextureFile, deleteAsset, getImageAsset, getModelAsset, importModelAsset, importTextureFile, listAssets, renameAsset, storeAssetThumbnail, type AssetCatalog, type AssetDefinition } from '../lib/projects'
+import { analyzeModelImport, chooseModelDependency, chooseModelFile, chooseTextureFile, deleteAsset, getImageAsset, getModelAsset, getTextureThumbnail, importModelAsset, importTextureFile, listAssets, renameAsset, storeAssetThumbnail, type AssetCatalog, type AssetDefinition } from '../lib/projects'
 
 const props=defineProps<{projectPath:string}>()
 const emit=defineEmits<{error:[message:string]}>()
@@ -13,12 +13,21 @@ const tab=ref<'model'|'texture'>('model')
 const query=ref('')
 const selectedId=ref('')
 const selectedModel=ref<AssetDefinition>()
-const modelThumbnails=ref<Record<string,string>>({})
-const textureThumbnails=ref<Record<string,string>>({})
+type AssetKind = 'model' | 'texture'
+interface PreviewCard { kind: AssetKind; id: string }
+const PREVIEW_CACHE_LIMIT = 96
+const MAX_IMAGE_REQUESTS = 2
+const grid = ref<HTMLElement>()
+const thumbnails = ref(new Map<string, string>())
+const textureDetail = ref('')
 const activeThumbnail=ref('')
-const thumbnailQueue:string[]=[]
-const loadingModels=new Set<string>()
-const loadingTextures=new Set<string>()
+const cards = new Map<Element, PreviewCard>()
+const nearby = new Map<string, PreviewCard>()
+const loadingPreviews = new Set<string>()
+const failedPreviews = new Set<string>()
+let observer: IntersectionObserver | undefined
+let selectionRequest = 0
+let activeTextureRead: Promise<ArrayBuffer> | undefined
 let alive=true
 const busy=ref(false)
 const loadingCatalog=ref(true)
@@ -26,60 +35,187 @@ const loadingSelection=ref(false)
 const editingName=ref('')
 const visibleModels=computed(()=>catalog.value.models.filter(item=>item.name.toLowerCase().includes(query.value.toLowerCase())))
 const visibleTextures=computed(()=>catalog.value.textures.filter(item=>item.name.toLowerCase().includes(query.value.toLowerCase())))
-const selectedModelItem=computed(()=>catalog.value.models.find(item=>item.id===selectedId.value))
-const selectedTextureItem=computed(()=>catalog.value.textures.find(item=>item.hash===selectedId.value))
+const modelsById = computed(() => new Map(catalog.value.models.map(item => [item.id, item])))
+const texturesById = computed(() => new Map(catalog.value.textures.map(item => [item.hash, item])))
+const selectedModelItem=computed(()=>modelsById.value.get(selectedId.value))
+const selectedTextureItem=computed(()=>texturesById.value.get(selectedId.value))
 const thumbnailLayers=computed<PreviewLayer[]>(()=>activeThumbnail.value?[{key:activeThumbnail.value,assetId:activeThumbnail.value,layerId:activeThumbnail.value,carriageId:activeThumbnail.value,visible:true,z:0,reversed:false,bogieOffset:0,flipV:false,hiddenParts:[],bindings:[]}]:[])
 const previewLayers=computed<PreviewLayer[]>(()=>selectedModel.value?[{key:selectedModel.value.id,assetId:selectedModel.value.id,layerId:selectedModel.value.id,carriageId:'asset',visible:true,z:0,reversed:false,bogieOffset:0,flipV:false,hiddenParts:[],bindings:[]}]:[])
 function error(cause:unknown){emit('error',cause instanceof Error?cause.message:String(cause))}
-function nextThumbnail(){if(!activeThumbnail.value)activeThumbnail.value=thumbnailQueue.shift()||''}
-async function onThumbnail(id:string,_signature:string,bytes:Uint8Array){
-  if(!alive)return
-  if(modelThumbnails.value[id])URL.revokeObjectURL(modelThumbnails.value[id])
-  modelThumbnails.value[id]=URL.createObjectURL(new Blob([bytes.slice().buffer],{type:'image/png'}))
-  try{const hash=await storeAssetThumbnail(id,bytes);const item=catalog.value.models.find(model=>model.id===id);if(item)item.thumbnailHash=hash}
-  catch(cause){error(cause)}
-  finally{activeThumbnail.value='';nextThumbnail()}
+const previewKey = (kind: AssetKind, id: string) => `${kind}:${id}`
+
+const vPreview: Directive<HTMLElement, PreviewCard> = {
+  mounted(element, binding) {
+    cards.set(element, binding.value)
+    observer?.observe(element)
+  },
+  beforeUnmount(element, binding) {
+    observer?.unobserve(element)
+    cards.delete(element)
+    nearby.delete(previewKey(binding.value.kind, binding.value.id))
+  },
 }
-function onThumbnailError(message:string){error(message);activeThumbnail.value='';nextThumbnail()}
+
+function discardThumbnail(key: string) {
+  const url = thumbnails.value.get(key)
+  if (url) URL.revokeObjectURL(url)
+  thumbnails.value.delete(key)
+}
+
+function trimThumbnails() {
+  for (const key of thumbnails.value.keys()) {
+    if (thumbnails.value.size <= PREVIEW_CACHE_LIMIT) break
+    if (!nearby.has(key)) discardThumbnail(key)
+  }
+}
+
+function saveThumbnail(key: string, image: Blob) {
+  discardThumbnail(key)
+  thumbnails.value.set(key, URL.createObjectURL(image))
+  trimThumbnails()
+}
+
+function fillPreviewSlots() {
+  if (!alive) return
+  for (const [key, card] of nearby) {
+    if (card.kind !== tab.value || thumbnails.value.has(key) || failedPreviews.has(key) || loadingPreviews.has(key)) continue
+    const model = card.kind === 'model' ? modelsById.value.get(card.id) : undefined
+    const texture = card.kind === 'texture' ? texturesById.value.get(card.id) : undefined
+    if (model && !model.thumbnailHash) {
+      if (!activeThumbnail.value) activeThumbnail.value = model.id
+    } else if (loadingPreviews.size < MAX_IMAGE_REQUESTS) {
+      if (model?.thumbnailHash) {
+        void loadCardImage(card, getImageAsset(model.thumbnailHash).then(bytes => new Blob([bytes], { type: 'image/png' })))
+      } else if (texture) {
+        void loadCardImage(card, getTextureThumbnail(texture.hash, texture.width, texture.height))
+      }
+    }
+  }
+}
+
+async function loadCardImage(card: PreviewCard, result: Promise<Blob>) {
+  const key = previewKey(card.kind, card.id)
+  loadingPreviews.add(key)
+  try {
+    const image = await result
+    if (alive && (card.kind === 'model' ? modelsById.value : texturesById.value).has(card.id)) saveThumbnail(key, image)
+  } catch (cause) {
+    failedPreviews.add(key)
+    if (alive && nearby.has(key)) error(cause)
+  } finally {
+    loadingPreviews.delete(key)
+    fillPreviewSlots()
+  }
+}
+
+async function onThumbnail(id:string,_signature:string,bytes:Uint8Array){
+  if (!alive || activeThumbnail.value !== id) return
+  saveThumbnail(previewKey('model', id), new Blob([bytes.slice().buffer], { type: 'image/png' }))
+  try {
+    const hash = await storeAssetThumbnail(id, bytes)
+    const item = modelsById.value.get(id)
+    if (item) item.thumbnailHash = hash
+  } catch (cause) {
+    if (alive) error(cause)
+  } finally {
+    if (activeThumbnail.value === id) activeThumbnail.value = ''
+    fillPreviewSlots()
+  }
+}
+function onThumbnailError(message: string) {
+  const id = activeThumbnail.value
+  if (!id) return
+  failedPreviews.add(previewKey('model', id))
+  error(message)
+  activeThumbnail.value = ''
+  fillPreviewSlots()
+}
 async function refresh(){
   loadingCatalog.value=true
   let result:AssetCatalog
   try{result=await listAssets(props.projectPath)}finally{loadingCatalog.value=false}
   if(!alive)return
   catalog.value=result
-  const modelIds=new Set(result.models.map(item=>item.id))
-  const textureIds=new Set(result.textures.map(item=>item.hash))
-  for(let index=thumbnailQueue.length-1;index>=0;index--)if(!modelIds.has(thumbnailQueue[index]!))thumbnailQueue.splice(index,1)
-  if(activeThumbnail.value&&!modelIds.has(activeThumbnail.value))activeThumbnail.value=''
-  for(const [id,url] of Object.entries(modelThumbnails.value))if(!modelIds.has(id)){URL.revokeObjectURL(url);delete modelThumbnails.value[id]}
-  for(const [id,url] of Object.entries(textureThumbnails.value))if(!textureIds.has(id)){URL.revokeObjectURL(url);delete textureThumbnails.value[id]}
-  for(const item of result.models){
-    if(modelThumbnails.value[item.id]||activeThumbnail.value===item.id||thumbnailQueue.includes(item.id)||loadingModels.has(item.id))continue
-    if(item.thumbnailHash){
-      loadingModels.add(item.id)
-      void getImageAsset(item.thumbnailHash).then(bytes=>{
-        if(alive&&modelIds.has(item.id))modelThumbnails.value[item.id]=URL.createObjectURL(new Blob([bytes],{type:'image/png'}))
-      }).catch(error).finally(()=>loadingModels.delete(item.id))
-    }else thumbnailQueue.push(item.id)
-  }
-  nextThumbnail()
-  for(const item of result.textures){
-    if(textureThumbnails.value[item.hash]||loadingTextures.has(item.hash))continue
-    loadingTextures.add(item.hash)
-    void getImageAsset(item.hash).then(bytes=>{
-      if(alive&&textureIds.has(item.hash))textureThumbnails.value[item.hash]=URL.createObjectURL(new Blob([bytes],{type:'image/png'}))
-    }).catch(error).finally(()=>loadingTextures.delete(item.hash))
-  }
+  const catalogKeys = new Set([
+    ...result.models.map(item => previewKey('model', item.id)),
+    ...result.textures.map(item => previewKey('texture', item.hash)),
+  ])
+  for (const key of thumbnails.value.keys()) if (!catalogKeys.has(key)) discardThumbnail(key)
+  if (activeThumbnail.value && !modelsById.value.has(activeThumbnail.value)) activeThumbnail.value = ''
+  failedPreviews.clear()
+  fillPreviewSlots()
 }
-onMounted(()=>{void refresh().catch(error)})
-onBeforeUnmount(()=>{alive=false;for(const url of [...Object.values(modelThumbnails.value),...Object.values(textureThumbnails.value)])URL.revokeObjectURL(url)})
-async function select(kind:'model'|'texture',id:string){
-  selectedId.value=id;selectedModel.value=undefined;editingName.value=''
-  loadingSelection.value=true
-  try{
-    if(kind==='model'){selectedModel.value=await getModelAsset(id);editingName.value=selectedModel.value.name}
-    else {const item=catalog.value.textures.find(entry=>entry.hash===id);editingName.value=item?.name||''}
-  }catch(cause){error(cause)}finally{loadingSelection.value=false}
+onMounted(() => {
+  observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const card = cards.get(entry.target)
+      if (!card) continue
+      const key = previewKey(card.kind, card.id)
+      if (entry.isIntersecting) {
+        nearby.set(key, card)
+        const cached = thumbnails.value.get(key)
+        if (cached) {
+          thumbnails.value.delete(key)
+          thumbnails.value.set(key, cached)
+        }
+      } else nearby.delete(key)
+    }
+    trimThumbnails()
+    fillPreviewSlots()
+  }, { root: grid.value, rootMargin: '200px 0px' })
+  for (const element of cards.keys()) observer.observe(element)
+  void refresh().catch(error)
+})
+onBeforeUnmount(() => {
+  alive = false
+  observer?.disconnect()
+  for (const url of thumbnails.value.values()) URL.revokeObjectURL(url)
+  clearSelection()
+})
+
+function clearSelection() {
+  selectionRequest++
+  selectedId.value = ''
+  selectedModel.value = undefined
+  editingName.value = ''
+  loadingSelection.value = false
+  if (textureDetail.value) URL.revokeObjectURL(textureDetail.value)
+  textureDetail.value = ''
+}
+
+function changeTab(kind: AssetKind) {
+  if (tab.value === kind) return
+  clearSelection()
+  tab.value = kind
+}
+
+async function select(kind: AssetKind, id: string) {
+  if (selectedId.value === id && (loadingSelection.value || selectedModel.value || textureDetail.value)) return
+  clearSelection()
+  selectedId.value = id
+  const request = selectionRequest
+  loadingSelection.value = true
+  try {
+    if (kind === 'model') {
+      const model = await getModelAsset(id)
+      if (selectionRequest !== request) return
+      selectedModel.value = model
+      editingName.value = model.name
+    } else {
+      editingName.value = texturesById.value.get(id)?.name || ''
+      if (activeTextureRead) await activeTextureRead.catch(() => {})
+      if (selectionRequest !== request) return
+      activeTextureRead = getImageAsset(id)
+      try {
+        const bytes = await activeTextureRead
+        if (selectionRequest === request) textureDetail.value = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+      } finally { activeTextureRead = undefined }
+    }
+  } catch (cause) {
+    if (selectionRequest === request) error(cause)
+  } finally {
+    if (selectionRequest === request) loadingSelection.value = false
+  }
 }
 async function upload(){
   if(busy.value)return
@@ -102,7 +238,7 @@ async function saveName(){
 }
 async function remove(){
   if(!selectedId.value)return
-  try{await deleteAsset(tab.value,selectedId.value);selectedId.value='';selectedModel.value=undefined;await refresh()}
+  try{await deleteAsset(tab.value,selectedId.value);clearSelection();await refresh()}
   catch(cause){error(cause)}
 }
 </script>
@@ -110,12 +246,12 @@ async function remove(){
 <template>
   <div class="asset-library">
     <div v-if="loadingCatalog || busy" class="library-progress"><LoadingProgress :label="busy?t('importingAssets'):t('loadingAssets')" /></div>
-    <div class="library-tools"><div class="library-tabs"><button :class="{active:tab==='model'}" @click="tab='model';selectedId='';selectedModel=undefined">{{ t('assetModels') }} <span>{{ catalog.models.length }}</span></button><button :class="{active:tab==='texture'}" @click="tab='texture';selectedId='';selectedModel=undefined">{{ t('assetTextures') }} <span>{{ catalog.textures.length }}</span></button></div><label class="library-search"><Search :size="16" /><input v-model="query" :placeholder="t('searchAssets')" /></label><button class="library-upload" :disabled="busy" @click="upload"><Upload :size="15" />{{ tab==='model'?t('importModelAsset'):t('importTextureAsset') }}</button></div>
-    <div class="library-body"><div class="asset-grid">
-      <template v-if="tab==='model'"><button v-for="item in visibleModels" :key="item.id" :class="['asset-card',{active:selectedId===item.id}]" @click="select('model',item.id)"><span class="asset-icon"><img v-if="modelThumbnails[item.id]" :src="modelThumbnails[item.id]" alt="" /><Box v-else :size="30" /></span><strong>{{ item.name }}</strong><small>{{ item.sourceFormat.toUpperCase() }} · {{ item.partCount }} {{ t('parts') }} · {{ item.triangleCount.toLocaleString() }} {{ t('triangles') }}</small><small>{{ item.references.length }} {{ t('assetUses') }}</small></button></template>
-      <template v-else><button v-for="item in visibleTextures" :key="item.hash" :class="['asset-card',{active:selectedId===item.hash}]" @click="select('texture',item.hash)"><span class="asset-icon"><img v-if="textureThumbnails[item.hash]" :src="textureThumbnails[item.hash]" alt="" /><ImageIcon v-else :size="30" /></span><strong>{{ item.name }}</strong><small>{{ item.width }} × {{ item.height }}</small><small>{{ item.references.length }} {{ t('assetUses') }}</small></button></template>
+    <div class="library-tools"><div class="library-tabs"><button :class="{active:tab==='model'}" @click="changeTab('model')">{{ t('assetModels') }} <span>{{ catalog.models.length }}</span></button><button :class="{active:tab==='texture'}" @click="changeTab('texture')">{{ t('assetTextures') }} <span>{{ catalog.textures.length }}</span></button></div><label class="library-search"><Search :size="16" /><input v-model="query" :placeholder="t('searchAssets')" /></label><button class="library-upload" :disabled="busy" @click="upload"><Upload :size="15" />{{ tab==='model'?t('importModelAsset'):t('importTextureAsset') }}</button></div>
+    <div class="library-body"><div ref="grid" class="asset-grid">
+      <template v-if="tab==='model'"><button v-for="item in visibleModels" :key="item.id" v-preview="{ kind: 'model', id: item.id }" :class="['asset-card',{active:selectedId===item.id}]" @click="select('model',item.id)"><span class="asset-icon"><img v-if="thumbnails.has(previewKey('model', item.id))" :src="thumbnails.get(previewKey('model', item.id))" alt="" /><Box v-else :size="30" /></span><strong>{{ item.name }}</strong><small>{{ item.sourceFormat.toUpperCase() }} · {{ item.partCount }} {{ t('parts') }} · {{ item.triangleCount.toLocaleString() }} {{ t('triangles') }}</small><small>{{ item.references.length }} {{ t('assetUses') }}</small></button></template>
+      <template v-else><button v-for="item in visibleTextures" :key="item.hash" v-preview="{ kind: 'texture', id: item.hash }" :class="['asset-card',{active:selectedId===item.hash}]" @click="select('texture',item.hash)"><span class="asset-icon"><img v-if="thumbnails.has(previewKey('texture', item.hash))" :src="thumbnails.get(previewKey('texture', item.hash))" alt="" /><ImageIcon v-else :size="30" /></span><strong>{{ item.name }}</strong><small>{{ item.width }} × {{ item.height }}</small><small>{{ item.references.length }} {{ t('assetUses') }}</small></button></template>
       <div v-if="!(tab==='model'?visibleModels.length:visibleTextures.length)" class="asset-empty"><Plus :size="26" /><p>{{ t('assetEmpty') }}</p></div>
-    </div><aside v-if="selectedModelItem||selectedTextureItem" class="asset-detail"><LoadingProgress v-if="loadingSelection" :label="t('loadingAssets')" /><div v-if="selectedModelItem" class="asset-preview"><ModelViewport :assets="previewLayers" :guides="[]" @error="error" /></div><img v-if="selectedTextureItem&&textureThumbnails[selectedTextureItem.hash]" class="texture-preview" :src="textureThumbnails[selectedTextureItem.hash]" alt="" /><label>{{ t('fieldName') }}<input v-model="editingName" maxlength="80" @change="saveName" /></label><p v-if="selectedModelItem">{{ selectedModelItem.partCount }} {{ t('parts') }} · {{ selectedModelItem.triangleCount.toLocaleString() }} {{ t('triangles') }}</p><p v-if="selectedTextureItem">{{ selectedTextureItem.width }} × {{ selectedTextureItem.height }}</p><h3>{{ t('assetUsedBy') }}</h3><ul v-if="(selectedModelItem||selectedTextureItem)?.references.length"><li v-for="reference in (selectedModelItem||selectedTextureItem)?.references" :key="reference">{{ reference }}</li></ul><p v-else>{{ t('assetUnused') }}</p><button class="asset-delete" :disabled="!!(selectedModelItem||selectedTextureItem)?.references.length" @click="remove"><Trash2 :size="15" />{{ t('delete') }}</button></aside></div>
+    </div><aside v-if="selectedModelItem||selectedTextureItem" class="asset-detail"><LoadingProgress v-if="loadingSelection" :label="t('loadingAssets')" /><div v-if="selectedModelItem" class="asset-preview"><ModelViewport :assets="previewLayers" :guides="[]" @error="error" /></div><img v-if="selectedTextureItem && textureDetail" class="texture-preview" :src="textureDetail" alt="" /><label>{{ t('fieldName') }}<input v-model="editingName" maxlength="80" @change="saveName" /></label><p v-if="selectedModelItem">{{ selectedModelItem.partCount }} {{ t('parts') }} · {{ selectedModelItem.triangleCount.toLocaleString() }} {{ t('triangles') }}</p><p v-if="selectedTextureItem">{{ selectedTextureItem.width }} × {{ selectedTextureItem.height }}</p><h3>{{ t('assetUsedBy') }}</h3><ul v-if="(selectedModelItem||selectedTextureItem)?.references.length"><li v-for="reference in (selectedModelItem||selectedTextureItem)?.references" :key="reference">{{ reference }}</li></ul><p v-else>{{ t('assetUnused') }}</p><button class="asset-delete" :disabled="!!(selectedModelItem||selectedTextureItem)?.references.length" @click="remove"><Trash2 :size="15" />{{ t('delete') }}</button></aside></div>
     <div v-if="activeThumbnail" class="thumbnail-renderer" aria-hidden="true"><ModelViewport :assets="thumbnailLayers" :guides="[]" :show-grid="false" :thumbnail-carriage-id="activeThumbnail" :thumbnail-model-signature="activeThumbnail" @thumbnail="onThumbnail" @error="onThumbnailError" /></div>
   </div>
 </template>

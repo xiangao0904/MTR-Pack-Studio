@@ -1065,6 +1065,25 @@ fn get_image_asset(state: State<AppState>, hash: String) -> Result<tauri::ipc::R
     Ok(tauri::ipc::Response::new(session.container.read_blob(&hash)?))
 }
 
+#[tauri::command(async)]
+fn get_texture_thumbnail(state: State<AppState>, hash: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = {
+        let mut active = state.active.lock().map_err(|_| lock_error())?;
+        let session = active.as_mut().ok_or("No project is open.")?;
+        session.container.read_blob(&hash)?
+    };
+    Ok(tauri::ipc::Response::new(texture_thumbnail(bytes)?))
+}
+
+fn texture_thumbnail(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    const MAX_EDGE: u32 = 256;
+    let (image, already_png) = decode_project_image(&bytes)?;
+    if image.width() <= MAX_EDGE && image.height() <= MAX_EDGE {
+        return if already_png { Ok(bytes) } else { encode_png(&image) };
+    }
+    encode_png(&image.thumbnail(MAX_EDGE, MAX_EDGE))
+}
+
 #[tauri::command]
 fn set_project_cover(state: State<AppState>, bytes: Option<Vec<u8>>) -> Result<(), String> {
     let bytes = bytes.map(|value| normalize_png(&value)).transpose()?;
@@ -1089,11 +1108,20 @@ fn get_project_cover(state: State<AppState>, path: String) -> Result<tauri::ipc:
 
 fn normalize_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.len() > 32 * 1024 * 1024 { return Err("Images must be smaller than 32 MiB.".into()); }
+    let (image, already_png) = decode_project_image(bytes)?;
+    if already_png { return Ok(bytes.to_vec()); }
+    encode_png(&image)
+}
+
+fn decode_project_image(bytes: &[u8]) -> Result<(image::DynamicImage, bool), String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut limits = image::Limits::default(); limits.max_image_width = Some(8192); limits.max_image_height = Some(8192); limits.max_alloc = Some(256 * 1024 * 1024); reader.limits(limits);
     let already_png = reader.format() == Some(image::ImageFormat::Png);
     let image = reader.decode().map_err(|e| format!("Unable to decode image: {e}"))?;
-    if already_png { return Ok(bytes.to_vec()); }
+    Ok((image, already_png))
+}
+
+fn encode_png(image: &image::DynamicImage) -> Result<Vec<u8>, String> {
     let mut output = std::io::Cursor::new(Vec::new());
     image.write_to(&mut output, image::ImageFormat::Png).map_err(|e| e.to_string())?;
     Ok(output.into_inner())
@@ -1196,6 +1224,7 @@ pub fn run() {
             store_image_bytes,
             import_texture_file,
             get_image_asset,
+            get_texture_thumbnail,
             update_project_settings,
             set_project_cover,
             get_project_cover,
@@ -1212,6 +1241,23 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_thumbnails_bound_size_and_preserve_aspect_and_transparency() {
+        let image = |width, height| {
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                width, height, image::Rgba([10, 20, 30, 73]),
+            ))
+        };
+        let small = encode_png(&image(32, 16)).unwrap();
+        assert_eq!(texture_thumbnail(small.clone()).unwrap(), small);
+
+        let original = encode_png(&image(768, 384)).unwrap();
+        let thumbnail = texture_thumbnail(original).unwrap();
+        let decoded = image::load_from_memory(&thumbnail).unwrap().into_rgba8();
+        assert_eq!(decoded.dimensions(), (256, 128));
+        assert_eq!(decoded.get_pixel(0, 0), &image::Rgba([10, 20, 30, 73]));
+    }
 
     #[test]
     fn project_name_is_independent_from_file_name() {

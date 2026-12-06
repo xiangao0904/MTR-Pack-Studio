@@ -355,6 +355,27 @@ export async function getImageAsset(hash: string): Promise<ArrayBuffer> {
   return (await fetch(data)).arrayBuffer()
 }
 
+export async function getTextureThumbnail(hash: string, width: number, height: number): Promise<Blob> {
+  if (inTauri()) return new Blob([await invoke<ArrayBuffer>('get_texture_thumbnail', { hash })], { type: 'image/png' })
+  const source = new Blob([await getImageAsset(hash)], { type: 'image/png' })
+  const scale = 256 / Math.max(width, height)
+  if (scale >= 1) return source
+  const bitmap = await createImageBitmap(source, {
+    resizeWidth: Math.max(1, Math.round(width * scale)),
+    resizeHeight: Math.max(1, Math.round(height * scale)),
+    resizeQuality: 'high',
+  })
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = bitmap.width
+    canvas.height = bitmap.height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error(t('imageReadFailed'))
+    context.drawImage(bitmap, 0, 0)
+    return await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error(t('imageReadFailed'))), 'image/png'))
+  } finally { bitmap.close() }
+}
+
 export async function createRail(path: string, name: string): Promise<ContentEntry> {
   const exportId = slug(name, 'rail')
   if (inTauri()) return invoke('create_rail', { name, exportId })
