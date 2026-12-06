@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ArrowRight, Clock3, Folder, FolderOpen, Grid2X2, HelpCircle, Home, Info, List, Minus, MoreHorizontal, Plus, Save, Search, Settings2, Square, X } from '@lucide/vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen } from '@tauri-apps/api/event'
-import { t } from './i18n'
+import { locale, t, type MessageKey } from './i18n'
 import ProjectWorkspace from './components/ProjectWorkspace.vue'
 import ProjectArtwork from './components/ProjectArtwork.vue'
 import LoadingProgress from './components/LoadingProgress.vue'
+import SettingsPage from './components/SettingsPage.vue'
 import { chooseProjectSavePath, closeProject, createProject, loadRecentProjects, openProject, removeRecentProject, saveProject, takePendingProjectPath, type ProjectSummary } from './lib/projects'
 
 function displayPath(path: string): string {
@@ -17,6 +18,8 @@ function displayPath(path: string): string {
 
 type Page = 'home' | 'recent' | 'all'
 const page = ref<Page>('home')
+const settingsOpen = ref(false)
+const settingsButton = ref<HTMLButtonElement>()
 const view = ref<'list' | 'grid'>('list')
 const projects = ref<ProjectSummary[]>([])
 const query = ref('')
@@ -24,7 +27,7 @@ const creating = ref(false)
 const projectName = ref('')
 const projectFile = ref('')
 const busy = ref(true)
-const busyLabel = ref(t('loadingProject'))
+const busyLabel = ref<MessageKey>('loadingProject')
 const notice = ref('')
 const menuFor = ref<string | null>(null)
 const activeProject = ref<ProjectSummary | null>(null)
@@ -58,7 +61,7 @@ onMounted(async () => {
 })
 async function refreshProjects() { try { projects.value = await loadRecentProjects() } catch (error) { showError(error) } }
 async function flushWorkspace() { if (workspace.value) await workspace.value.flush(); else await saveProject() }
-async function saveNow() { busyLabel.value=t('saving');busy.value=true;try { await flushWorkspace(); notice.value = t('projectSaved') } catch (error) { showError(error) } finally {busy.value=false} }
+async function saveNow() { busyLabel.value='saving';busy.value=true;try { await flushWorkspace(); notice.value = t('projectSaved') } catch (error) { showError(error) } finally {busy.value=false} }
 function showError(error: unknown) { notice.value = error instanceof Error ? error.message : String(error) }
 const isDesktop = '__TAURI_INTERNALS__' in window
 async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
@@ -73,17 +76,17 @@ async function dragTitlebar(event: MouseEvent) {
   } catch (error) { showError(error) }
 }
 async function chooseProject() {
-  try { busyLabel.value=t('loadingProject');busy.value = true; if (activeProject.value) await flushWorkspace(); const project = await openProject(); if (project) { activeProject.value = project; await refreshProjects() } }
+  try { busyLabel.value='loadingProject';busy.value = true; if (activeProject.value) await flushWorkspace(); const project = await openProject(); if (project) { activeProject.value = project; await refreshProjects() } }
   catch (error) { showError(error) } finally { busy.value = false }
 }
 async function chooseProjectFile() {
-  try { const path = await chooseProjectSavePath(projectName.value.trim() || 'Untitled Project'); if (path) projectFile.value = path }
+  try { const path = await chooseProjectSavePath(projectName.value.trim() || t('untitledProject')); if (path) projectFile.value = path }
   catch (error) { showError(error) }
 }
 async function submitProject() {
   if (!projectName.value.trim()) return
   try {
-    busyLabel.value=t('saving');busy.value = true
+    busyLabel.value='saving';busy.value = true
     if (activeProject.value) await flushWorkspace()
     if (!projectFile.value.trim()) {
       const path = await chooseProjectSavePath(projectName.value.trim())
@@ -96,7 +99,7 @@ async function submitProject() {
   } catch (error) { showError(error) } finally { busy.value = false }
 }
 async function reopenProject(project: ProjectSummary) {
-  busyLabel.value=t('loadingProject');busy.value=true
+  busyLabel.value='loadingProject';busy.value=true
   try { if (activeProject.value) await flushWorkspace(); activeProject.value = await openProject(project.path); await refreshProjects() } catch (error) { showError(error) }
   finally {busy.value=false}
 }
@@ -104,12 +107,12 @@ async function forgetProject(path: string) {
   try { await removeRecentProject(path); menuFor.value = null; await refreshProjects() } catch (error) { showError(error) }
 }
 async function returnHome() {
-  busyLabel.value=t('saving');busy.value=true
+  busyLabel.value='saving';busy.value=true
   try { await flushWorkspace(); await closeProject(); activeProject.value = null; await refreshProjects() } catch (error) { showError(error) }
   finally {busy.value=false}
 }
 async function openExternalProject(path: string) {
-  busyLabel.value=t('loadingProject');busy.value=true
+  busyLabel.value='loadingProject';busy.value=true
   try {
     if (activeProject.value?.path === path) return
     if (activeProject.value) await flushWorkspace()
@@ -119,29 +122,42 @@ async function openExternalProject(path: string) {
   } catch (error) { showError(error) }
   finally {busy.value=false}
 }
+async function toggleSettings() {
+  notice.value = ''
+  settingsOpen.value = !settingsOpen.value
+  if (!settingsOpen.value) {
+    await nextTick()
+    settingsButton.value?.focus()
+  }
+}
+function handleSettingsKey(event: KeyboardEvent) {
+  if (settingsOpen.value) event.stopPropagation()
+}
 function dateLabel(timestamp: number) {
   const date = new Date(timestamp)
-  return date.toDateString() === new Date().toDateString() ? t('today') : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+  return date.toDateString() === new Date().toDateString() ? t('today') : date.toLocaleDateString(locale.value === 'en' ? 'en-US' : locale.value, { month: 'short', day: 'numeric', year: 'numeric' })
 }
 </script>
 
 <template>
-  <div :class="['app-shell', {'studio-shell': activeProject}]">
+  <div :class="['app-shell', {'studio-shell': activeProject, 'settings-open': settingsOpen}]" @keydown="handleSettingsKey">
     <header :class="['titlebar',{'workspace-titlebar':activeProject}]" @mousedown="dragTitlebar">
-      <div class="brand-mark">M</div><div class="brand-copy"><div class="brand-name">MTR Pack Studio <span class="beta">Beta</span></div><div class="brand-tagline">{{ t('productTagline') }}</div></div>
-      <nav v-if="activeProject" class="editor-breadcrumbs"><button @click="returnHome">{{ t('home') }}</button><span>/</span><button @click="workspace?.overview()">{{ activeProject?.name }}</button><template v-if="editing"><span>/</span><strong>{{ editorContext.name }}</strong></template></nav><span v-if="activeProject" class="editor-save-wrap"><Transition name="studio-status"><span :key="editorContext.status" :class="['editor-save',editorContext.status]">{{ editorContext.status==='saving'?t('saving'):editorContext.status==='failed'?t('saveFailed'):t('saved') }}</span></Transition></span>
-      <div class="titlebar-actions"><button v-if="activeProject" class="utility-action" :title="t('saveProjectShortcut')" @click="saveNow"><Save :size="19" />{{ t('saveProject') }}</button><button class="utility-action" @click="notice = t('settingsLater')"><Settings2 :size="19" />{{ t('settings') }}</button><button class="utility-action" @click="notice = t('helpLater')"><HelpCircle :size="19" />{{ t('help') }}</button><span class="titlebar-divider" aria-hidden="true"></span><button class="window-control" :aria-label="t('minimize')" :title="t('minimize')" @click="windowAction('minimize')"><Minus :size="19" /></button><button class="window-control" :aria-label="t('maximize')" :title="t('maximize')" @click="windowAction('toggleMaximize')"><Square :size="16" /></button><button class="window-control close-control" :aria-label="t('close')" :title="t('close')" @click="windowAction('close')"><X :size="20" /></button></div>
+      <div class="brand-mark">M</div><div class="brand-copy"><div class="brand-name">MTR Pack Studio <span class="beta">{{ t('beta') }}</span></div><div class="brand-tagline">{{ t('productTagline') }}</div></div>
+      <nav v-if="activeProject && !settingsOpen" class="editor-breadcrumbs"><button @click="returnHome">{{ t('home') }}</button><span>/</span><button @click="workspace?.overview()">{{ activeProject?.name }}</button><template v-if="editing"><span>/</span><strong>{{ editorContext.name }}</strong></template></nav><span v-if="activeProject && !settingsOpen" class="editor-save-wrap"><Transition name="studio-status"><span :key="editorContext.status" :class="['editor-save',editorContext.status]">{{ editorContext.status==='saving'?t('saving'):editorContext.status==='failed'?t('saveFailed'):t('saved') }}</span></Transition></span>
+      <div class="titlebar-actions"><button v-if="activeProject && !settingsOpen" class="utility-action" :title="t('saveProjectShortcut')" @click="saveNow"><Save :size="19" />{{ t('saveProject') }}</button><button ref="settingsButton" type="button" class="utility-action settings-toggle" :aria-pressed="settingsOpen" :title="t('settings')" @click="toggleSettings"><Settings2 :size="19" />{{ t('settings') }}</button><button class="utility-action" @click="notice = t('helpLater')"><HelpCircle :size="19" />{{ t('help') }}</button><span class="titlebar-divider" aria-hidden="true"></span><button class="window-control" :aria-label="t('minimize')" :title="t('minimize')" @click="windowAction('minimize')"><Minus :size="19" /></button><button class="window-control" :aria-label="t('maximize')" :title="t('maximize')" @click="windowAction('toggleMaximize')"><Square :size="16" /></button><button class="window-control close-control" :aria-label="t('close')" :title="t('close')" @click="windowAction('close')"><X :size="20" /></button></div>
     </header>
+    <div class="app-content">
+    <div class="app-work-area" :inert="settingsOpen">
     <Transition :name="activeProject ? 'project-enter' : 'project-return'" mode="out-in">
     <div v-if="!activeProject" class="body-shell">
-      <aside class="sidebar"><nav aria-label="Main navigation">
+      <aside class="sidebar"><nav :aria-label="t('mainNavigation')">
         <button :class="['nav-item', { selected: page === 'home' }]" @click="page = 'home'"><Home :size="22" fill="currentColor" />{{ t('home') }}</button>
         <button class="nav-item" @click="creating = true"><Plus :size="24" />{{ t('newProject') }}</button>
         <button class="nav-item" @click="chooseProject"><Folder :size="22" />{{ t('openProject') }}</button>
         <div class="nav-rule"></div>
         <button :class="['nav-item', { selected: page === 'recent' }]" @click="page = 'recent'"><Clock3 :size="22" />{{ t('recentProjects') }}</button>
         <button :class="['nav-item', { selected: page === 'all' }]" @click="page = 'all'"><List :size="22" />{{ t('allProjects') }}</button>
-      </nav><div class="sidebar-bottom"><img class="train-watermark" src="/images/sidebar-train.svg" alt="" aria-hidden="true" /><strong>MTR Pack Studio</strong><small>v0.1.0 &nbsp; Beta</small></div></aside>
+      </nav><div class="sidebar-bottom"><img class="train-watermark" src="/images/sidebar-train.svg" alt="" aria-hidden="true" /><strong>MTR Pack Studio</strong><small>v0.1.0 &nbsp; {{ t('beta') }}</small></div></aside>
       <main class="main-panel"><div class="hero-image"></div><div class="main-scroll">
         <section v-if="page === 'home'" class="welcome"><span class="eyebrow">{{ t('workspaceEyebrow') }}</span><h1>{{ t('welcome') }}</h1><p>{{ t('subtitle') }}</p><div class="quick-actions">
           <button class="quick-card primary" @click="creating = true"><Plus :size="36" /><span><strong>{{ t('newProject') }}</strong><small>{{ t('newHint') }}</small></span><ArrowRight class="quick-arrow" :size="21" /></button>
@@ -155,12 +171,20 @@ function dateLabel(timestamp: number) {
     </div>
     <ProjectWorkspace v-else ref="workspace" :key="activeProject.path" :project="activeProject" @back="returnHome" @editor-context="editorContext=$event" />
     </Transition>
+    </div>
+    <SettingsPage v-if="settingsOpen" @back="toggleSettings" />
+    </div>
     <Transition name="studio-dialog"><div v-if="creating" class="modal-scrim"><form class="create-modal" @submit.prevent="submitProject"><div class="modal-head"><div><span class="eyebrow">{{ t('packEyebrow') }}</span><h2>{{ t('create') }}</h2></div><button type="button" class="close-button" @click="creating = false"><X :size="20" /></button></div><label>{{ t('name') }}<input v-model="projectName" autofocus maxlength="80" :placeholder="t('newPlaceholder')" /></label><label>{{ t('projectFile') }}<span class="folder-field"><input v-model="projectFile" :placeholder="t('projectFileHint')" /><button type="button" @click="chooseProjectFile">{{ t('browse') }}</button></span></label><p>{{ t('projectFileHelp') }}</p><div class="modal-actions"><button type="button" class="cancel-button" @click="creating = false">{{ t('cancel') }}</button><button class="create-button" type="submit" :disabled="busy || !projectName.trim()">{{ t('create') }}</button></div></form></div></Transition>
-    <div v-if="busy" class="global-progress"><LoadingProgress :label="busyLabel" /></div>
+    <div v-if="busy" class="global-progress"><LoadingProgress :label="t(busyLabel)" /></div>
     <div v-if="notice" class="toast" role="alert">{{ notice }}<button @click="notice = ''"><X :size="16" /></button></div>
   </div>
 </template>
 <style scoped>
+.app-content {position:relative;flex:1;min-height:0;display:flex}
+.app-work-area {display:flex;flex:1;min-width:0}
+.app-work-area[inert] {visibility:hidden}
+.settings-open .titlebar-actions {margin-left:auto}
+.titlebar-actions .settings-toggle[aria-pressed="true"] {color:#fff}
 .global-progress{position:fixed;z-index:2000;inset:0;display:grid;place-items:center;background:#171b1fe8}
 .global-progress :deep(.loading-progress){padding:20px;border:1px solid #ffffff24;border-radius:8px;background:#252a30;box-shadow:0 16px 40px #0007}
 </style>

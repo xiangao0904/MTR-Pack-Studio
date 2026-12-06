@@ -48,7 +48,7 @@ function rememberBrowser(project: ProjectSummary) {
   localStorage.setItem(recentKey, JSON.stringify([project, ...browserProjects().filter(item => item.path !== project.path)]))
 }
 function ensureExtension(path: string) { return path.toLowerCase().endsWith('.mtrpack') ? path : `${path}.mtrpack` }
-function fileNameFor(name: string) { return `${name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/g, '') || 'Untitled Project'}.mtrpack` }
+function fileNameFor(name: string) { return `${name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/g, '') || t('untitledProject')}.mtrpack` }
 function summaryFromData(project: ProjectData): ProjectSummary { return { name: project.name, path: project.path, lastOpened: Date.now() } }
 
 export async function loadRecentProjects(): Promise<ProjectSummary[]> {
@@ -57,7 +57,7 @@ export async function loadRecentProjects(): Promise<ProjectSummary[]> {
 
 export async function chooseProjectSavePath(name: string): Promise<string | null> {
   if (!inTauri()) return `Browser Preview/${fileNameFor(name)}`
-  return save({ title: 'Create MTR Pack Studio Project', defaultPath: fileNameFor(name), filters: [{ name: 'MTR Pack Studio Project', extensions: ['mtrpack'] }] })
+  return save({ title: t('createProjectDialog'), defaultPath: fileNameFor(name), filters: [{ name: t('projectFileType'), extensions: ['mtrpack'] }] })
 }
 
 export async function createProject(name: string, path: string): Promise<ProjectSummary> {
@@ -72,12 +72,12 @@ export async function createProject(name: string, path: string): Promise<Project
 
 export async function openProject(path?: string): Promise<ProjectSummary | null> {
   if (inTauri()) {
-    const selected = path ?? await open({ directory: false, multiple: false, title: 'Open MTR Pack Studio Project', filters: [{ name: 'MTR Pack Studio Project', extensions: ['mtrpack'] }] })
+    const selected = path ?? await open({ directory: false, multiple: false, title: t('openProjectDialog'), filters: [{ name: t('projectFileType'), extensions: ['mtrpack'] }] })
     return selected ? summaryFromData(await invoke<ProjectData>('open_project', { path: selected })) : null
   }
   const project = browserProjects().find(item => item.path === path)
   if (project) { const updated = { ...project, lastOpened: Date.now() }; rememberBrowser(updated); return updated }
-  throw new Error('Opening local project files requires the desktop app.')
+  throw new Error(t('desktopProjectOpen'))
 }
 
 export async function removeRecentProject(path: string): Promise<void> {
@@ -89,11 +89,11 @@ export async function getProject(path: string): Promise<ProjectData> {
   browserActivePath = path
   if (inTauri()) {
     const project = await invoke<ProjectData | null>('get_active_project')
-    if (!project) throw new Error('No project is open.')
+    if (!project) throw new Error(t('noProjectOpen'))
     return project
   }
   const stored = localStorage.getItem(dataKey(path))
-  if (!stored) throw new Error('The browser preview project could not be found.')
+  if (!stored) throw new Error(t('browserProjectMissing'))
   const project = JSON.parse(stored) as ProjectData; project.namespace ||= slug(project.name, 'mtr_pack'); return project
 }
 
@@ -118,7 +118,7 @@ export async function createTrain(path: string, name: string, exportId = slug(na
 export async function getTrain(path: string, trainId: string): Promise<TrainDefinition> {
   if (inTauri()) return invoke<TrainDefinition>('get_train', { trainId })
   const value = localStorage.getItem(`${dataKey(path)}:train:${trainId}`)
-  if (!value) throw new Error('The browser preview train could not be found.')
+  if (!value) throw new Error(t('browserTrainMissing'))
   const train = JSON.parse(value) as TrainDefinition
   // Retire only the two built-in browser demo IDs; imported project assets are untouched.
   let changed = false
@@ -137,7 +137,7 @@ export async function getTrain(path: string, trainId: string): Promise<TrainDefi
 export async function updateTrain(path: string, train: TrainDefinition, expectedRevision: number): Promise<TrainDefinition> {
   if (inTauri()) return invoke<TrainDefinition>('update_train', { train, expectedRevision })
   const project = await getProject(path); const current = await getTrain(path, train.id)
-  if (current.revision !== expectedRevision) throw new Error('This train changed since it was opened. Reload it before saving again.')
+  if (current.revision !== expectedRevision) throw new Error(t('trainConflict'))
   const updated = { ...train, revision: expectedRevision + 1 }; const entry = project.content.find(item => item.id === train.id)
   if (entry) { entry.name = updated.name; entry.updatedAt = Date.now() }
   localStorage.setItem(dataKey(path), JSON.stringify(project)); localStorage.setItem(`${dataKey(path)}:train:${train.id}`, JSON.stringify(updated))
@@ -286,7 +286,7 @@ export async function chooseExportPath(projectName: string, target: ExportOption
 }
 
 export async function exportResourcePack(path: string, options: ExportOptions): Promise<ExportReport> {
-  if (!inTauri()) throw new Error('Resource pack export requires the desktop app.')
+  if (!inTauri()) throw new Error(t('desktopPackExport'))
   return invoke<ExportReport>('export_resource_pack', { path, options })
 }
 

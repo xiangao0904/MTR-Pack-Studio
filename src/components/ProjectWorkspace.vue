@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertTriangle, ArrowRight, Box, Database, Home, Monitor, MoreHorizontal, Plus, Search, Settings2, TrainTrack, TrainFront, TreePine, Upload, X } from '@lucide/vue'
-import { t } from '../i18n'
+import { locale, t, type MessageKey } from '../i18n'
 import ProjectArtwork from './ProjectArtwork.vue'
 import LoadingProgress from './LoadingProgress.vue'
 const EyeCandyEditor = defineAsyncComponent(() => import('./EyeCandyEditor.vue'))
@@ -18,7 +18,7 @@ const section = ref<Section>('overview')
 const data = ref<ProjectData | null>(null)
 const loading = ref(true)
 const openingEntry = ref(false)
-const waitingLabel = ref(t('openingEditor'))
+const waitingLabel = ref<MessageKey>('openingEditor')
 const error = ref('')
 const query = ref('')
 const creating = ref(false)
@@ -51,7 +51,7 @@ let settingsWrite: Promise<void> | null = null
 const exportOpen = ref(false)
 const exportBusy = ref(false)
 const bbmodelAvailable = ref(false)
-const exportStage = ref(t('validating'))
+const exportStage = ref<MessageKey>('validating')
 const exportIssues = ref<ValidationIssue[]>([])
 const exportOptions = ref<ExportOptions>(JSON.parse(localStorage.getItem('mtr-pack-studio:last-export') || 'null') || { target: 'mtr4', minecraftVersion: '1.20.4', modelFormat: 'obj' })
 const mtr3Versions = ['1.16.5', '1.17.1', '1.18.2', '1.19.2', '1.19.3', '1.19.4', '1.20.1']
@@ -87,7 +87,7 @@ defineExpose({ flush: flushSave, overview: () => navigate('overview') })
 function hasPendingEdits(){return !!trainEditor.value || !!pendingCover || !!coverWrite || coverBusy.value || !!settingsWrite || settingsNamespace.value !== data.value?.namespace || settingsDescription.value !== data.value?.description}
 async function navigate(next: Section) {
   if(!hasPendingEdits()){selectedTrain.value=null;section.value=next;return}
-  waitingLabel.value=t('saving');openingEntry.value=true
+  waitingLabel.value='saving';openingEntry.value=true
   try { await flushSave(); selectedTrain.value = null; section.value = next } catch { /* The current editor stays open so the user can retry. */ }
   finally {openingEntry.value=false}
 }
@@ -95,7 +95,7 @@ async function leaveTrain() { await navigate(contentSection(selectedTrain.value?
 async function openTrain(entry: ContentEntry) {
   if(openingEntry.value)return
   if(!hasPendingEdits()){selectedTrain.value=entry;section.value=contentSection(entry.kind);return}
-  waitingLabel.value=t('saving');openingEntry.value=true
+  waitingLabel.value='saving';openingEntry.value=true
   try { await flushSave(); selectedTrain.value = entry; section.value = contentSection(entry.kind) } catch { /* Keep unsaved edits visible. */ }
   finally { openingEntry.value=false }
 }
@@ -107,7 +107,7 @@ function updateEntry(entry: ContentEntry) {
 async function openExport() {
   if (exportBusy.value) return
   exportOptions.value.onlyVisible = false; exportIssues.value = []; bbmodelAvailable.value = false; exportOpen.value = true
-  exportBusy.value = true; exportStage.value = t('loadingAssets')
+  exportBusy.value = true; exportStage.value = 'loadingAssets'
   try { await flushSave(); bbmodelAvailable.value = await hasTrainBbmodels(props.project.path); if (!bbmodelAvailable.value) exportOptions.value.bbmodelFormat = 'obj'; else exportOptions.value.bbmodelFormat ||= 'obj' }
   catch (cause) { error.value = cause instanceof Error ? cause.message : String(cause); exportOpen.value = false }
   finally { exportBusy.value = false }
@@ -116,10 +116,10 @@ function changeTarget() { exportOptions.value.minecraftVersion = exportOptions.v
 async function submitExport() {
   if (!data.value) return
   try {
-    exportStage.value=t('validating');exportBusy.value = true; await flushSave(); exportIssues.value = await validateExport(exportOptions.value)
+    exportStage.value='validating';exportBusy.value = true; await flushSave(); exportIssues.value = await validateExport(exportOptions.value)
     if (exportIssues.value.some(issue => issue.severity === 'error')) return
-    exportStage.value=t('chooseExportLocation');const path = await chooseExportPath(data.value.name, exportOptions.value.target); if (!path) return
-    exportStage.value=t('exportingPack')
+    exportStage.value='chooseExportLocation';const path = await chooseExportPath(data.value.name, exportOptions.value.target); if (!path) return
+    exportStage.value='exportingPack'
     const report = await exportResourcePack(path, exportOptions.value); localStorage.setItem('mtr-pack-studio:last-export', JSON.stringify(exportOptions.value)); exportOpen.value = false; notice.value = `${t('exportComplete')} ${report.fileCount} ${t('files')}`
   } catch (cause) { error.value = cause instanceof Error ? cause.message : String(cause) } finally { exportBusy.value = false }
 }
@@ -193,8 +193,9 @@ async function submitTrain() {
 }
 function formatDate(timestamp: number) {
   const date = new Date(timestamp)
-  const time = date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })
-  return `${date.toDateString() === new Date().toDateString() ? t('today') : date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${time}`
+  const formatLocale = locale.value === 'en' ? 'en-US' : locale.value
+  const time = date.toLocaleTimeString(formatLocale, { hour: '2-digit', minute: '2-digit', hour12: false })
+  return `${date.toDateString() === new Date().toDateString() ? t('today') : date.toLocaleDateString(formatLocale, { month: 'short', day: 'numeric' })} ${time}`
 }
 </script>
 
@@ -221,7 +222,7 @@ function formatDate(timestamp: number) {
         </nav>
       </aside>
       <main :class="['workbench-main',{editing:selectedTrain}]">
-        <div v-if="openingEntry" class="workspace-loading-overlay"><LoadingProgress :label="waitingLabel" /></div>
+        <div v-if="openingEntry" class="workspace-loading-overlay"><LoadingProgress :label="t(waitingLabel)" /></div>
         <div v-if="error" class="work-error">{{ error }}<button @click="data ? saveSettings() : load()">{{ t('retry') }}</button></div>
         <div v-if="data?.recovered" class="recovery-banner">{{ t('recoveredProject') }}</div>
         <div v-if="loading" class="workspace-loading"><LoadingProgress :label="t('loadingProject')" /></div>
@@ -248,7 +249,7 @@ function formatDate(timestamp: number) {
       </main>
     </div>
     <Transition name="studio-dialog"><div v-if="creating" class="work-modal-scrim" @click.self="creating = false"><form class="work-modal" @submit.prevent="submitTrain"><div><h2>{{ creationLabel }}</h2><button type="button" :aria-label="t('close')" @click="creating = false"><X :size="18" /></button></div><label>{{ creatingKind === 'eye_candy' ? t('eyeCandyName') : creatingKind === 'rail' ? t('railName') : t('trainName') }}<input v-model="trainName" autofocus maxlength="80" :placeholder="creatingKind === 'eye_candy' ? t('eyeCandyNamePlaceholder') : creatingKind === 'rail' ? t('railNamePlaceholder') : t('trainNamePlaceholder')" /></label><LoadingProgress v-if="busy" :label="t('saving')" /><footer><button type="button" @click="creating = false">{{ t('cancel') }}</button><button type="submit" :disabled="busy || !trainName.trim()">{{ creationAction }}</button></footer></form></div></Transition>
-    <Transition name="studio-dialog"><div v-if="exportOpen" class="work-modal-scrim" @click.self="exportOpen = false"><form class="work-modal export-modal" @submit.prevent="submitExport"><div><h2>{{ t('exportPack') }}</h2><button type="button" :aria-label="t('close')" @click="exportOpen=false"><X :size="18" /></button></div><label>{{ t('exportTarget') }}<select v-model="exportOptions.target" @change="changeTarget"><option value="mtr4">MTR 4</option><option value="mtr3_nte">MTR 3 + NTE</option></select></label><label>{{ t('minecraftVersion') }}<select v-model="exportOptions.minecraftVersion"><option v-for="version in exportOptions.target === 'mtr4' ? ['1.20.4'] : mtr3Versions" :key="version">{{ version }}</option></select></label><label v-if="exportOptions.target==='mtr4'">{{ t('modelFormat') }}<select v-model="exportOptions.modelFormat"><option value="obj">OBJ</option><option value="mqo">MQO</option></select></label><label v-if="bbmodelAvailable">{{ t('bbmodelExportFormat') }}<select v-model="exportOptions.bbmodelFormat" @change="exportIssues=[]"><option value="obj">{{ t('convertBbmodelToObj') }}</option><option value="bbmodel">{{ t('keepBbmodel') }}</option></select><small>{{ t(exportOptions.target === 'mtr3_nte' ? 'bbmodelMtr3Hint' : 'bbmodelExportHint') }}</small></label><label class="export-visibility"><input v-model="exportOptions.onlyVisible" type="checkbox" /><span>{{ t('onlyExportVisible') }}<small>{{ t('onlyExportVisibleHint') }}</small></span></label><div v-if="exportIssues.length" class="export-issues"><button v-for="(issue,index) in exportIssues" :key="index" type="button" :class="issue.severity" @click="openIssue(issue)"><AlertTriangle :size="15" /><span>{{ issue.message }}</span></button></div><LoadingProgress v-if="exportBusy" :label="exportStage" /><footer><button type="button" @click="exportOpen=false">{{ t('cancel') }}</button><button type="submit" :disabled="exportBusy">{{ exportBusy ? exportStage : t('continueExport') }}</button></footer></form></div></Transition>
+    <Transition name="studio-dialog"><div v-if="exportOpen" class="work-modal-scrim" @click.self="exportOpen = false"><form class="work-modal export-modal" @submit.prevent="submitExport"><div><h2>{{ t('exportPack') }}</h2><button type="button" :aria-label="t('close')" @click="exportOpen=false"><X :size="18" /></button></div><label>{{ t('exportTarget') }}<select v-model="exportOptions.target" @change="changeTarget"><option value="mtr4">MTR 4</option><option value="mtr3_nte">MTR 3 + NTE</option></select></label><label>{{ t('minecraftVersion') }}<select v-model="exportOptions.minecraftVersion"><option v-for="version in exportOptions.target === 'mtr4' ? ['1.20.4'] : mtr3Versions" :key="version">{{ version }}</option></select></label><label v-if="exportOptions.target==='mtr4'">{{ t('modelFormat') }}<select v-model="exportOptions.modelFormat"><option value="obj">OBJ</option><option value="mqo">MQO</option></select></label><label v-if="bbmodelAvailable">{{ t('bbmodelExportFormat') }}<select v-model="exportOptions.bbmodelFormat" @change="exportIssues=[]"><option value="obj">{{ t('convertBbmodelToObj') }}</option><option value="bbmodel">{{ t('keepBbmodel') }}</option></select><small>{{ t(exportOptions.target === 'mtr3_nte' ? 'bbmodelMtr3Hint' : 'bbmodelExportHint') }}</small></label><label class="export-visibility"><input v-model="exportOptions.onlyVisible" type="checkbox" /><span>{{ t('onlyExportVisible') }}<small>{{ t('onlyExportVisibleHint') }}</small></span></label><div v-if="exportIssues.length" class="export-issues"><button v-for="(issue,index) in exportIssues" :key="index" type="button" :class="issue.severity" @click="openIssue(issue)"><AlertTriangle :size="15" /><span>{{ issue.message }}</span></button></div><LoadingProgress v-if="exportBusy" :label="t(exportStage)" /><footer><button type="button" @click="exportOpen=false">{{ t('cancel') }}</button><button type="submit" :disabled="exportBusy">{{ exportBusy ? t(exportStage) : t('continueExport') }}</button></footer></form></div></Transition>
     <div v-if="notice" class="work-notice" role="status">{{ notice }}<button @click="notice = ''"><X :size="16" /></button></div>
   </div>
 </template>
