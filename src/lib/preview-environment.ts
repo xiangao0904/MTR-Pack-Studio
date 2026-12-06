@@ -12,6 +12,21 @@ const PREVIEW_GROUND_Y = GROUND_Y - 1
 const corners = (box: THREE.Box3) => [0,1,2,3,4,5,6,7].map(index => new THREE.Vector3(index&1 ? box.max.x : box.min.x,index&2 ? box.max.y : box.min.y,index&4 ? box.max.z : box.min.z))
 function visible(object: THREE.Object3D): boolean { return object.visible && (!object.parent || visible(object.parent)) }
 
+function setVisibleMeshBounds(bounds: THREE.Box3, root?: THREE.Object3D) {
+  bounds.makeEmpty()
+  if (root && visible(root)) {
+    const worldBounds = new THREE.Box3()
+    root.updateWorldMatrix(true, true)
+    root.traverseVisible(object => {
+      if (!(object instanceof THREE.Mesh)) return
+      const source = object instanceof THREE.InstancedMesh ? object : object.geometry
+      if (!source.boundingBox) source.computeBoundingBox()
+      if (source.boundingBox) bounds.union(worldBounds.copy(source.boundingBox).applyMatrix4(object.matrixWorld))
+    })
+  }
+  if (bounds.isEmpty()) bounds.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1))
+}
+
 /** Owns preview-only clones and scenery. Source materials, textures and geometry stay unchanged. */
 export class PreviewEnvironment {
   private scene: THREE.Scene
@@ -78,10 +93,7 @@ export class PreviewEnvironment {
   replaceObjects(previous: THREE.Object3D | undefined, next: THREE.Object3D | undefined, root: THREE.Object3D, retainPrevious = false) {
     if (previous !== next && !retainPrevious) this.detachMaterials(previous)
     this.attachMaterials(next)
-    this.bounds.makeEmpty()
-    root.updateWorldMatrix(true,true)
-    root.traverse(object=>{if(object instanceof THREE.Mesh && visible(object)) {if(!object.geometry.boundingBox)object.geometry.computeBoundingBox();if(object.geometry.boundingBox)this.bounds.union(object.geometry.boundingBox.clone().applyMatrix4(object.matrixWorld))}})
-    if(this.bounds.isEmpty())this.bounds.set(new THREE.Vector3(-1,0,-1),new THREE.Vector3(1,2,1))
+    setVisibleMeshBounds(this.bounds, root)
     const light=this.lights[0]
     if(light) {
       const center=this.bounds.getCenter(new THREE.Vector3()),extent=this.bounds.getSize(new THREE.Vector3()),direction=this.lightDirection()
@@ -105,9 +117,7 @@ export class PreviewEnvironment {
   apply(root: THREE.Object3D | undefined, mode: PreviewRenderMode, settings?: ViewportSettings, groundY = PREVIEW_GROUND_Y) {
     this.groundY = groundY
     this.restoreMaterials();this.clearScenery();this.mode=mode;this.settings=normalizeViewportSettings(mode,settings)
-    this.bounds.makeEmpty();root?.updateWorldMatrix(true,true)
-    root?.traverse(object=>{if(object instanceof THREE.Mesh && visible(object)) {if(!object.geometry.boundingBox)object.geometry.computeBoundingBox();if(object.geometry.boundingBox)this.bounds.union(object.geometry.boundingBox.clone().applyMatrix4(object.matrixWorld))}})
-    if(this.bounds.isEmpty())this.bounds.set(new THREE.Vector3(-1,0,-1),new THREE.Vector3(1,2,1))
+    setVisibleMeshBounds(this.bounds, root)
     this.scene.background=mode==='minecraft' && this.skyBackground ? this.skyBackground : new THREE.Color(mode==='minecraft'?0x83b6f4:mode==='material'?0x202226:0x191b1f)
     this.scene.fog=null;this.scene.environment=this.environmentMap??null
     const atmosphere=mode==='minecraft'?minecraftAtmosphere(this.settings):undefined
