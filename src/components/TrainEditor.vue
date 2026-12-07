@@ -52,7 +52,8 @@ const footprintPreference = 'mtr-pack-studio:show-carriage-footprint'
 const showCarriageFootprint = ref(localStorage.getItem(footprintPreference) !== 'false')
 watch(showCarriageFootprint, value => localStorage.setItem(footprintPreference, String(value)))
 const renderStages: { value: RenderStage; label: ReturnType<typeof t> }[] = [
-  {value:'EXTERIOR',label:t('stageExterior')}, {value:'INTERIOR',label:t('stageInterior')},
+  {value:'EXTERIOR',label:t('stageExterior')}, {value:'EXTERIOR_TRANSLUCENT',label:t('stageExteriorTranslucent')},
+  {value:'INTERIOR',label:t('stageInterior')},
   {value:'INTERIOR_TRANSLUCENT',label:t('stageInteriorTranslucent')}, {value:'LIGHT',label:t('stageLight')},
   {value:'ALWAYS_ON_LIGHT',label:t('stageAlwaysOnLight')},
 ]

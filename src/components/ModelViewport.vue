@@ -147,8 +147,11 @@ function scalarSignature() {
   }])]))
 }
 type MaterialBase = {metalness:number;roughness:number;emissive:[number,number,number];opacity:number;transparent:boolean;stageTransparent:boolean;alphaTest:number;depthWrite:boolean;side:THREE.Side;normalScale:[number,number]}
+function translucentStage(stage: RenderStage) {
+  return stage === 'EXTERIOR_TRANSLUCENT' || stage === 'INTERIOR_TRANSLUCENT' || stage === 'ALWAYS_ON_LIGHT'
+}
 function rememberMaterialBase(material:THREE.MeshStandardMaterial,stage:RenderStage) {
-  material.userData.previewBase={metalness:material.metalness,roughness:material.roughness,emissive:[material.emissive.r,material.emissive.g,material.emissive.b],opacity:material.opacity,transparent:material.transparent,stageTransparent:stage==='INTERIOR_TRANSLUCENT'||stage==='ALWAYS_ON_LIGHT',alphaTest:material.alphaTest,depthWrite:material.depthWrite,side:material.side,normalScale:[material.normalScale.x,material.normalScale.y]} satisfies MaterialBase
+  material.userData.previewBase={metalness:material.metalness,roughness:material.roughness,emissive:[material.emissive.r,material.emissive.g,material.emissive.b],opacity:material.opacity,transparent:material.transparent,stageTransparent:translucentStage(stage),alphaTest:material.alphaTest,depthWrite:material.depthWrite,side:material.side,normalScale:[material.normalScale.x,material.normalScale.y]} satisfies MaterialBase
 }
 function applyMaterialOverrides() {
   const layers=new Map(props.assets.map(asset=>[asset.key,asset]))
@@ -337,7 +340,7 @@ async function rebuild() {
             ownedMaterials.add(material)
             if (material instanceof THREE.MeshStandardMaterial) {
               material.wireframe = props.wireframe
-              if (stage === 'INTERIOR_TRANSLUCENT' || stage === 'ALWAYS_ON_LIGHT') { material.transparent = true; material.depthWrite = false }
+              if (translucentStage(stage)) { material.transparent = true; material.depthWrite = false }
               if (stage === 'ALWAYS_ON_LIGHT' || (props.vehicleLightsOn && (stage === 'LIGHT' || stage === 'INTERIOR' || stage === 'INTERIOR_TRANSLUCENT'))) {
                 material.emissive = new THREE.Color(stage === 'LIGHT' || stage === 'ALWAYS_ON_LIGHT' ? 0xffffff : 0x777777)
                 material.emissiveMap ||= material.map

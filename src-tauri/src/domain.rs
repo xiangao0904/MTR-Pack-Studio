@@ -110,11 +110,11 @@ pub struct ModelLayer {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RenderStage { #[default] Exterior, Interior, InteriorTranslucent, Light, AlwaysOnLight }
+pub enum RenderStage { #[default] Exterior, ExteriorTranslucent, Interior, InteriorTranslucent, Light, AlwaysOnLight }
 
 impl RenderStage {
-    pub fn mtr4(self) -> &'static str { match self { Self::Exterior => "EXTERIOR", Self::Interior => "INTERIOR", Self::InteriorTranslucent => "INTERIOR_TRANSLUCENT", Self::Light => "LIGHT", Self::AlwaysOnLight => "ALWAYS_ON_LIGHT" } }
-    pub fn mtr3(self) -> &'static str { match self { Self::Exterior => "exterior", Self::Interior => "interior", Self::InteriorTranslucent => "interior_translucent", Self::Light => "lights", Self::AlwaysOnLight => "always_on_lights" } }
+    pub fn mtr4(self) -> &'static str { match self { Self::Exterior => "EXTERIOR", Self::Interior => "INTERIOR", Self::ExteriorTranslucent | Self::InteriorTranslucent => "INTERIOR_TRANSLUCENT", Self::Light => "LIGHT", Self::AlwaysOnLight => "ALWAYS_ON_LIGHT" } }
+    pub fn mtr3(self) -> &'static str { match self { Self::Exterior | Self::ExteriorTranslucent => "exterior", Self::Interior => "interior", Self::InteriorTranslucent => "interior_translucent", Self::Light => "lights", Self::AlwaysOnLight => "always_on_lights" } }
 }
 
 impl ModelLayer {

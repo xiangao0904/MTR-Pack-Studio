@@ -29,6 +29,8 @@ export const en = {
   railEmpty: 'Add a default rail or import a model to start.', railDuplicate: 'A rail with this name or export ID already exists.',
   metalness:'Metalness', roughness:'Roughness', opacity:'Opacity', emissiveColor:'Emission color', alphaMode:'Transparency', alphaOpaque:'Opaque', alphaMask:'Cutout', alphaBlend:'Transparent', alphaCutoff:'Cutout threshold', doubleSided:'Double sided', resetMaterial:'Reset material', noTexture:'No texture', baseColorMap:'Base color', normalMap:'Normal map', metalnessMap:'Metalness map', roughnessMap:'Roughness map', emissiveMap:'Emission map', occlusionMap:'Occlusion map', labNormalMap:'LabPBR normal (_n)', labSpecularMap:'LabPBR specular (_s)',
   emissiveColorHint: 'Minecraft emission depends on the shader pack. LabPBR exports the intensity and uses the base texture for the glow color.',
+  stageExteriorTranslucent: 'Translucent exterior',
+  mtr4ExteriorTranslucencyFallback: 'MTR 4 exports Translucent exterior as Translucent interior. The part uses interior lighting in service.',
 
   ambientOcclusion: 'Ambient occlusion', pixelTextures: 'Pixelated textures',
   home: 'Home', newProject: 'New Project', openProject: 'Open Project', recentProjects: 'Recent Projects', allProjects: 'All Projects',

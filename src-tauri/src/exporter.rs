@@ -1,7 +1,7 @@
 use crate::{
     container::Container,
     content::load_for_export,
-    domain::{AssetDefinition, CarriageDefinition, ModelLayer, ModelTransform, EyeCandyDefinition, RailDefinition, TrainDefinition},
+    domain::{AssetDefinition, CarriageDefinition, ModelLayer, ModelTransform, EyeCandyDefinition, RailDefinition, RenderStage, TrainDefinition},
     model::{ModelDocument, ModelMaterial, ModelPart},
 };
 use serde::{Deserialize, Serialize};
@@ -354,6 +354,22 @@ pub fn validate(
                             apply_layer_edits(&mut effective, layer, options.only_visible)
                         {
                             errors.push(("transform".into(), error));
+                        }
+                        if effective.parts.iter().any(|part| layer.render_stage_for(&part.id) == RenderStage::ExteriorTranslucent) {
+                            if options.target == "mtr4" {
+                                issues.push(ValidationIssue {
+                                    severity: "warning".into(),
+                                    message: "MTR 4 exports Translucent exterior as Translucent interior. The part uses interior lighting in service.".into(),
+                                    train_id: Some(train.id.clone()),
+                                    rail_id: None,
+                                    eye_candy_id: None,
+                                    carriage_id: Some(carriage.id.clone()),
+                                    layer_id: Some(layer.id.clone()),
+                                    field: Some("models.renderStage.mtr4Fallback".into()),
+                                });
+                            } else if native_mtr3 {
+                                errors.push(("models.renderStage".into(), "Exterior translucency requires MTR 3 + NTE with OBJ export. Choose a different stage for this export target.".into()));
+                            }
                         }
                         for part in &effective.parts {
                             if part.positions.is_empty()
@@ -725,6 +741,7 @@ fn build_mtr3(
             let mut combined_parts = Vec::new();
             let mut combined_materials = Vec::new();
             let mut material_textures = Vec::new();
+            let mut translucent_materials = BTreeSet::new();
             for (layers, z_offset) in [
                 (&carriage.body_models, 0.0),
                 (&carriage.bogie_1_models, carriage.bogie_1_position),
@@ -763,8 +780,25 @@ fn build_mtr3(
                         )?);
                     }
                     let flip_v = document.flip_v(layer.flip_texture_v);
+                    combined_materials.extend(document.materials);
+                    // NTE selects this batch by OBJ material name. A shared opaque material
+                    // still needs its original name for parts outside the translucent batch.
+                    let mut translucent_aliases = BTreeMap::new();
                     for part in &mut document.parts {
-                        part.material = part.material.map(|index| index + offset);
+                        let stage = layer.render_stage_for(&part.id);
+                        part.material = part.material.map(|index| {
+                            let original = index + offset;
+                            if stage != RenderStage::ExteriorTranslucent {
+                                return original;
+                            }
+                            *translucent_aliases.entry(original).or_insert_with(|| {
+                                let alias = combined_materials.len();
+                                combined_materials.push(combined_materials[original].clone());
+                                material_textures.push(material_textures[original].clone());
+                                translucent_materials.insert(alias);
+                                alias
+                            })
+                        });
                         translate_carriage_part(part, carriage.model_offset, z_offset)?;
                         if flip_v {
                             for uv in &mut part.texcoords {
@@ -781,11 +815,10 @@ fn build_mtr3(
                             format!("{base}.obj/{}", part.name),
                             &white,
                             &black,
-                            layer.render_stage_for(&part.id),
+                            stage,
                         ));
                     }
                     combined_parts.extend(document.parts);
-                    combined_materials.extend(document.materials);
                 }
             }
             let document = ModelDocument {
@@ -796,11 +829,11 @@ fn build_mtr3(
             };
             files.insert(
                 format!("assets/{namespace}/models/vehicle/{base}.obj"),
-                write_obj(&document, &format!("{base}.mtl")).into_bytes(),
+                write_obj_with_batches(&document, &format!("{base}.mtl"), &translucent_materials).into_bytes(),
             );
             files.insert(
                 format!("assets/{namespace}/models/vehicle/{base}.mtl"),
-                write_mtl(&document, &material_textures).into_bytes(),
+                write_mtl_with_batches(&document, &material_textures, &translucent_materials).into_bytes(),
             );
             // Paired syntax is also used for one carriage. Preview instances never affect exports.
             segments.push(format!(
@@ -1186,12 +1219,21 @@ fn mtr3_part(name: String, whitelist: &str, blacklist: &str, stage: crate::domai
 }
 
 fn write_obj(document: &ModelDocument, mtl: &str) -> String {
+    write_obj_with_batches(document, mtl, &BTreeSet::new())
+}
+
+fn obj_material_name(index: usize, translucent_materials: &BTreeSet<usize>) -> String {
+    let batch = if translucent_materials.contains(&index) { "#exteriortranslucent" } else { "" };
+    format!("material_{index}{batch}")
+}
+
+fn write_obj_with_batches(document: &ModelDocument, mtl: &str, translucent_materials: &BTreeSet<usize>) -> String {
     let mut out = format!("# Exported by MTR Pack Studio\nmtllib {mtl}\n");
     let (mut vertex_offset, mut uv_offset, mut normal_offset) = (1u32, 1u32, 1u32);
     for part in &document.parts {
         out += &format!("o {}\ng {}\n", safe_name(&part.name), safe_name(&part.name));
         if let Some(index) = part.material {
-            out += &format!("usemtl material_{index}\n");
+            out += &format!("usemtl {}\n", obj_material_name(index, translucent_materials));
         }
         for p in &part.positions {
             out += &format!("v {} {} {}\n", -p[0], p[1], p[2]);
@@ -1228,10 +1270,15 @@ fn write_obj(document: &ModelDocument, mtl: &str) -> String {
 }
 
 fn write_mtl(document: &ModelDocument, textures: &[String]) -> String {
+    write_mtl_with_batches(document, textures, &BTreeSet::new())
+}
+
+fn write_mtl_with_batches(document: &ModelDocument, textures: &[String], translucent_materials: &BTreeSet<usize>) -> String {
     let mut out = String::from("# Exported by MTR Pack Studio\n");
     for index in 0..document.materials.len() {
         out += &format!(
-            "newmtl material_{index}\nKd 1 1 1\nd 1\nmap_Kd {}\n\n",
+            "newmtl {}\nKd 1 1 1\nd 1\nmap_Kd {}\n\n",
+            obj_material_name(index, translucent_materials),
             textures[index]
         );
     }
@@ -1744,6 +1791,45 @@ mod tests {
         assert_eq!(mtr3_part("window".into(), "", "", layer.render_stage_for("window"))["stage"], "interior_translucent");
         assert_eq!(crate::domain::RenderStage::Light.mtr3(), "lights");
         assert_eq!(crate::domain::RenderStage::AlwaysOnLight.mtr3(), "always_on_lights");
+    }
+    #[test]
+    fn exterior_translucency_is_encoded_as_an_nte_obj_material_batch() {
+        let mut fixture = Fixture::new();
+        fixture.train.carriages[0].body_models[0]
+            .part_render_stages.insert("p2".into(), RenderStage::ExteriorTranslucent);
+        fixture.save();
+        let path = fixture.root.join("translucent.zip");
+        export(&mut fixture.container, &path, &options("mtr3_nte", "obj")).unwrap();
+        let files = unzip(&path);
+        let (obj_path, obj) = files.iter().find(|(name, _)| name.ends_with(".obj")).unwrap();
+        let obj = std::str::from_utf8(obj).unwrap();
+        let material = obj.lines().filter_map(|line| line.strip_prefix("usemtl "))
+            .find(|name| name.ends_with("#exteriortranslucent")).unwrap();
+        assert!(obj.lines().any(|line| line == "usemtl material_0"));
+        let mtl = std::str::from_utf8(&files[&obj_path.replace(".obj", ".mtl")]).unwrap();
+        assert!(mtl.lines().any(|line| line == format!("newmtl {material}")));
+        for format in ["obj", "mqo"] {
+            let path = fixture.root.join(format!("translucent-{format}.zip"));
+            let report = export(&mut fixture.container, &path, &options("mtr4", format)).unwrap();
+            assert!(report.warnings.iter().any(|issue| {
+                issue.field.as_deref() == Some("models.renderStage.mtr4Fallback")
+            }));
+            let stages: Vec<_> = unzip(&path).iter()
+                .filter(|(name, _)| name.contains("/properties/vehicle/") && name.ends_with(".json"))
+                .map(|(_, bytes)| serde_json::from_slice::<Value>(bytes).unwrap())
+                .flat_map(|value| value["parts"].as_array().unwrap().clone())
+                .map(|part| part["renderStage"].as_str().unwrap().to_owned())
+                .collect();
+            assert!(stages.iter().any(|stage| stage == "INTERIOR_TRANSLUCENT"));
+            assert!(stages.iter().any(|stage| stage == "EXTERIOR"));
+            assert!(!stages.iter().any(|stage| stage == "EXTERIOR_TRANSLUCENT"));
+        }
+
+        fixture.train.carriages[0].body_models[0].hidden_parts.push("p2".into());
+        fixture.save();
+        let visible = ExportOptions { only_visible: true, ..options("mtr4", "obj") };
+        assert!(validate(&mut fixture.container, &visible).unwrap().is_empty());
+        fixture.finish();
     }
     #[test]
     fn transforms_match_xyz_euler_and_inverse_transpose_normals() {
