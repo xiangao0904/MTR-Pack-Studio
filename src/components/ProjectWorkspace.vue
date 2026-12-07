@@ -1,19 +1,17 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertTriangle, ArrowRight, Box, Database, Home, Monitor, MoreHorizontal, Plus, Search, Settings2, TrainTrack, TrainFront, TreePine, Upload, X } from '@lucide/vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { AlertTriangle, ArrowRight, Box, Database, Home, MoreHorizontal, Plus, Search, Settings2, TrainFront, Upload, X } from '@lucide/vue'
 import { locale, t, type MessageKey } from '../i18n'
+import { contentTypeForKind, contentTypes, defaultContent, loadDefaultContentEditor, type ContentSection, type EditableContent } from '../lib/content-registry'
+import { sameContent, validationContent } from '../lib/validation-target'
 import ProjectArtwork from './ProjectArtwork.vue'
 import LoadingProgress from './LoadingProgress.vue'
-const EyeCandyEditor = defineAsyncComponent(() => import('./EyeCandyEditor.vue'))
-const RailEditor = defineAsyncComponent(() => import('./RailEditor.vue'))
-const loadTrainEditor = () => import('./TrainEditor.vue')
-const TrainEditor = defineAsyncComponent(loadTrainEditor)
+import { chooseExportPath, exportResourcePack, getProject, hasTrainBbmodels, saveProject, setProjectCover, updateProjectSettings, validateExport, type ContentEntry, type ContentIdentity, type ExportOptions, type ProjectData, type ProjectSummary, type ValidationIssue } from '../lib/projects'
 const AssetLibrary = defineAsyncComponent(() => import('./AssetLibrary.vue'))
-import { chooseExportPath, createEyeCandy, createRail, createTrain, exportResourcePack, getProject, hasTrainBbmodels, saveProject, setProjectCover, updateProjectSettings, validateExport, type ContentEntry, type ExportOptions, type ProjectData, type ProjectSummary, type ValidationIssue } from '../lib/projects'
 
 const props = defineProps<{ project: ProjectSummary }>()
 const emit = defineEmits<{ back: []; editorContext: [context: {name:string;status:'saving'|'saved'|'failed'}] }>()
-type Section = 'overview' | 'all' | 'trains' | 'rails' | 'objects' | 'pids' | 'assets' | 'settings'
+type Section = 'overview' | 'all' | 'assets' | 'settings' | ContentSection
 const section = ref<Section>('overview')
 const data = ref<ProjectData | null>(null)
 const loading = ref(true)
@@ -22,23 +20,17 @@ const waitingLabel = ref<MessageKey>('openingEditor')
 const error = ref('')
 const query = ref('')
 const creating = ref(false)
-const creatingKind = ref<'train'|'rail'|'eye_candy'>('train')
-function startCreate(kind: 'train'|'rail'|'eye_candy') { creatingKind.value=kind; creating.value=true }
-async function removedEntry() { const next = contentSection(selectedTrain.value?.kind || 'train'); selectedTrain.value=null; section.value=next; await load() }
-function contentSection(kind: string): Section { return kind === 'eye_candy' ? 'objects' : kind === 'rail' ? 'rails' : 'trains' }
-function contentLabel(kind: string) { return kind === 'eye_candy' ? t('decorativeObjects') : kind === 'rail' ? t('rails') : t('trains') }
-function contentIcon(kind: string) { return kind === 'eye_candy' ? TreePine : kind === 'rail' ? TrainTrack : TrainFront }
-const creationLabel = computed(() => creatingKind.value === 'eye_candy' ? t('newEyeCandy') : creatingKind.value === 'rail' ? t('newRail') : t('newTrain'))
-const creationAction = computed(() => creatingKind.value === 'eye_candy' ? t('createEyeCandy') : creatingKind.value === 'rail' ? t('createRail') : t('createTrain'))
-const trainName = ref('')
+const creatingType = shallowRef<EditableContent>(defaultContent)
+function startCreate(type: EditableContent) { creatingType.value=type; creating.value=true }
+const contentName = ref('')
 const busy = ref(false)
 const settingsBusy = ref(false)
-const selectedTrain = ref<ContentEntry | null>(null)
+const selectedEntry = ref<ContentEntry | null>(null)
 const notice = ref('')
 const saveStatus = ref<'saving' | 'saved' | 'failed'>('saved')
-watch([selectedTrain,saveStatus],()=>emit('editorContext',{name:selectedTrain.value?.name || '',status:saveStatus.value}),{immediate:true})
-const trainEditor = ref<{ flush: () => Promise<void>; focusIssue: (issue: ValidationIssue) => Promise<void> }>()
-const pendingIssue = ref<ValidationIssue | null>(null)
+watch([selectedEntry,saveStatus],()=>emit('editorContext',{name:selectedEntry.value?.name || '',status:saveStatus.value}),{immediate:true})
+const contentEditor = ref<{ flush: () => Promise<void>; focusIssue: (issue: ValidationIssue) => Promise<void> }>()
+const pendingIssue = ref<{ issue: ValidationIssue; target: ContentIdentity }>()
 const settingsNamespace = ref('')
 const settingsDescription = ref('')
 const coverRevision = ref(0)
@@ -57,15 +49,24 @@ const exportOptions = ref<ExportOptions>(JSON.parse(localStorage.getItem('mtr-pa
 const mtr3Versions = ['1.16.5', '1.17.1', '1.18.2', '1.19.2', '1.19.3', '1.19.4', '1.20.1']
 
 const allItems = computed(() => [...(data.value?.content || [])].sort((a, b) => b.updatedAt - a.updatedAt))
-const visibleItems = computed(() => allItems.value.filter(item => (section.value !== 'trains' || item.kind === 'train') && (section.value !== 'rails' || item.kind === 'rail') && (section.value !== 'objects' || item.kind === 'eye_candy') && item.name.toLowerCase().includes(query.value.toLowerCase())))
+const sectionType = computed(() => contentTypes.find(type => type.section === section.value))
+const selectedType = computed(() => selectedEntry.value ? contentTypeForKind(selectedEntry.value.kind) : undefined)
+const activeEditor = computed(() => selectedType.value?.status === 'editable' ? selectedType.value : undefined)
+const creatableType = computed(() => section.value === 'all' ? defaultContent : sectionType.value?.status === 'editable' ? sectionType.value : undefined)
+const visibleItems = computed(() => allItems.value.filter(item => (!sectionType.value || item.kind === sectionType.value.kind) && item.name.toLowerCase().includes(query.value.toLowerCase())))
 const recentItems = computed(() => allItems.value.slice(0, 4))
-const sectionTitle = computed(() => ({ all: t('allContentHeading'), trains: t('trainsHeading'), rails: t('rails'), objects: t('decorativeObjects'), pids: t('pids'), assets: t('assetLibrary'), settings: t('projectSettings') } as Partial<Record<Section, string>>)[section.value] || '')
+const sectionTitle = computed(() => t(sectionType.value?.heading ?? ({
+  overview: 'overview', all: 'allContentHeading', assets: 'assetLibrary', settings: 'projectSettings',
+} as Partial<Record<Section, MessageKey>>)[section.value] ?? 'overview'))
+const sectionHint = computed(() => t(activeEditor.value?.editorHint ?? ({
+  overview: 'overviewSubtitle', all: 'contentTypesHint', assets: 'assetsHint', settings: 'projectSettingsHint',
+} as Partial<Record<Section, MessageKey>>)[section.value] ?? (sectionType.value?.status === 'editable' ? sectionType.value.hint : 'plannedHint')))
 
 async function load() {
   loading.value = true
   try { data.value = await getProject(props.project.path); settingsNamespace.value = data.value.namespace; settingsDescription.value = data.value.description; error.value = '' }
   catch (cause) { error.value = cause instanceof Error ? cause.message : String(cause) }
-  finally { loading.value = false; if(data.value) { const prefetch = () => { void loadTrainEditor() }; if('requestIdleCallback' in window) window.requestIdleCallback(prefetch); else setTimeout(prefetch,250) } }
+  finally { loading.value = false; if(data.value) { const prefetch = () => { void loadDefaultContentEditor() }; if('requestIdleCallback' in window) window.requestIdleCallback(prefetch); else setTimeout(prefetch,250) } }
 }
 onMounted(() => { load(); window.addEventListener('keydown', saveShortcut) })
 onBeforeUnmount(() => { clearTimeout(settingsTimer); window.removeEventListener('keydown', saveShortcut) })
@@ -80,29 +81,40 @@ watch([settingsNamespace, settingsDescription], () => {
 async function flushSave() {
   saveStatus.value = 'saving'
   clearTimeout(settingsTimer)
-  try { await trainEditor.value?.flush(); await persistCover(); await persistSettings(); await saveProject(); saveStatus.value = 'saved'; error.value = '' }
+  try { await contentEditor.value?.flush(); await persistCover(); await persistSettings(); await saveProject(); saveStatus.value = 'saved'; error.value = '' }
   catch (cause) { saveStatus.value = 'failed'; error.value = cause instanceof Error ? cause.message : String(cause); throw cause }
 }
 defineExpose({ flush: flushSave, overview: () => navigate('overview') })
-function hasPendingEdits(){return !!trainEditor.value || !!pendingCover || !!coverWrite || coverBusy.value || !!settingsWrite || settingsNamespace.value !== data.value?.namespace || settingsDescription.value !== data.value?.description}
+function hasPendingEdits(){return !!contentEditor.value || !!pendingCover || !!coverWrite || coverBusy.value || !!settingsWrite || settingsNamespace.value !== data.value?.namespace || settingsDescription.value !== data.value?.description}
+function selectContent(next: Section, entry: ContentEntry | null) {
+  pendingIssue.value = undefined
+  selectedEntry.value = entry
+  section.value = next
+}
 async function navigate(next: Section) {
-  if(!hasPendingEdits()){selectedTrain.value=null;section.value=next;return}
+  if(!hasPendingEdits()){selectContent(next,null);return}
   waitingLabel.value='saving';openingEntry.value=true
-  try { await flushSave(); selectedTrain.value = null; section.value = next } catch { /* The current editor stays open so the user can retry. */ }
+  try { await flushSave(); selectContent(next,null) } catch { /* The current editor stays open so the user can retry. */ }
   finally {openingEntry.value=false}
 }
-async function leaveTrain() { await navigate(contentSection(selectedTrain.value?.kind || 'train')) }
-async function openTrain(entry: ContentEntry) {
+async function leaveContent() { await navigate(contentTypeForKind(selectedEntry.value?.kind).section) }
+async function removedEntry() {
+  selectContent(contentTypeForKind(selectedEntry.value?.kind).section,null)
+  await load()
+}
+async function openContent(entry: ContentEntry) {
   if(openingEntry.value)return
-  if(!hasPendingEdits()){selectedTrain.value=entry;section.value=contentSection(entry.kind);return}
+  const type = contentTypeForKind(entry.kind)
+  if(type.status === 'planned'){await navigate(type.section);return}
+  if(!hasPendingEdits()){selectContent(type.section,entry);return}
   waitingLabel.value='saving';openingEntry.value=true
-  try { await flushSave(); selectedTrain.value = entry; section.value = contentSection(entry.kind) } catch { /* Keep unsaved edits visible. */ }
+  try { await flushSave(); selectContent(type.section,entry) } catch { /* Keep unsaved edits visible. */ }
   finally { openingEntry.value=false }
 }
 function updateEntry(entry: ContentEntry) {
   if (!data.value) return
-  const index = data.value.content.findIndex(item => item.id === entry.id); if (index >= 0) data.value.content[index] = entry
-  selectedTrain.value = entry
+  const index = data.value.content.findIndex(item => sameContent(item,entry)); if (index >= 0) data.value.content[index] = entry
+  if (sameContent(selectedEntry.value,entry)) selectedEntry.value = entry
 }
 async function openExport() {
   if (exportBusy.value) return
@@ -125,18 +137,25 @@ async function submitExport() {
 }
 async function openIssue(issue: ValidationIssue) {
   if (!data.value) return
-  if (!issue.trainId && !issue.railId && !issue.eyeCandyId) { exportOpen.value = false; await navigate('settings'); return }
-  const entry = data.value.content.find(item => item.id === (issue.eyeCandyId || issue.railId || issue.trainId))
+  const target = validationContent(issue)
+  if (!target) { exportOpen.value = false; await navigate('settings'); return }
+  const entry = data.value.content.find(item => sameContent(item,target))
   if (!entry) return
+  const type = contentTypeForKind(entry.kind)
+  if (type.status !== 'editable') return
   try {
-    await flushSave(); pendingIssue.value = issue; exportOpen.value = false
-    if (selectedTrain.value?.id === entry.id && trainEditor.value) await applyPendingIssue()
-    else { selectedTrain.value = entry; section.value = contentSection(entry.kind) }
+    await flushSave()
+    exportOpen.value = false
+    const alreadyOpen = sameContent(selectedEntry.value,target) && contentEditor.value
+    if (!alreadyOpen) selectContent(type.section,entry)
+    pendingIssue.value = {issue,target}
+    if (alreadyOpen) await applyPendingIssue()
   } catch { /* Retain the current document when saving fails. */ }
 }
 async function applyPendingIssue() {
-  if (!pendingIssue.value || !trainEditor.value) return
-  try { await trainEditor.value.focusIssue(pendingIssue.value); pendingIssue.value = null }
+  const pending = pendingIssue.value
+  if (!pending || !contentEditor.value || !sameContent(selectedEntry.value,pending.target)) return
+  try { await contentEditor.value.focusIssue(pending.issue); if(pendingIssue.value===pending)pendingIssue.value=undefined }
   catch (cause) { error.value = cause instanceof Error ? cause.message : String(cause) }
 }
 async function persistSettings() {
@@ -176,16 +195,16 @@ function saveShortcut(event: KeyboardEvent) {
   }
 }
 
-async function submitTrain() {
-  if (!trainName.value.trim()) return
+async function submitContent() {
+  if (!contentName.value.trim()) return
   busy.value = true
   saveStatus.value = 'saving'
   try {
     await flushSave()
-    await (creatingKind.value === 'eye_candy' ? createEyeCandy : creatingKind.value === 'rail' ? createRail : createTrain)(props.project.path, trainName.value.trim())
+    await creatingType.value.create(props.project.path, contentName.value.trim())
     creating.value = false
-    trainName.value = ''
-    section.value = contentSection(creatingKind.value)
+    contentName.value = ''
+    section.value = creatingType.value.section
     await load()
     saveStatus.value = 'saved'
   } catch (cause) { saveStatus.value = 'failed'; error.value = cause instanceof Error ? cause.message : String(cause) }
@@ -201,54 +220,75 @@ function formatDate(timestamp: number) {
 
 <template>
   <div class="workbench">
-    <div v-if="!selectedTrain" class="workbench-toolbar">
+    <div v-if="!selectedEntry" class="workbench-toolbar">
       <span class="workspace-section-label">{{ section === 'overview' ? t('overview') : sectionTitle }}</span>
       <div class="toolbar-right"><button class="export-button" @click="openExport"><Upload :size="18" />{{ t('exportPack') }}</button></div>
     </div>
     <div class="workbench-body">
-      <aside v-if="!selectedTrain" class="workbench-sidebar">
+      <aside v-if="!selectedEntry" class="workbench-sidebar">
         <div class="project-identity"><div class="project-image"><ProjectArtwork :path="project.path" :revision="coverRevision" /></div><div><strong>{{ data?.name || project.name }}</strong><span>{{ t('packEyebrow') }}</span></div></div>
         <nav :aria-label="t('allContent')">
           <button :class="['work-nav', { active: section === 'overview' }]" @click="navigate('overview')"><Home :size="19" fill="currentColor" />{{ t('overview') }}</button>
           <span class="nav-caption">{{ t('contentGroup') }}</span>
           <button :class="['work-nav', { active: section === 'all' }]" @click="navigate('all')"><Box :size="19" />{{ t('allContent') }}</button>
-          <button :class="['work-nav', { active: section === 'trains' }]" @click="navigate('trains')"><TrainFront :size="19" />{{ t('trains') }}</button>
-          <button :class="['work-nav', { active: section === 'rails' }]" @click="navigate('rails')"><TrainTrack :size="19" />{{ t('rails') }}</button>
-          <button :class="['work-nav', { active: section === 'objects' }]" @click="navigate('objects')"><TreePine :size="19" />{{ t('decorativeObjects') }}</button>
-          <button :class="['work-nav', { active: section === 'pids' }]" @click="navigate('pids')"><Monitor :size="19" />{{ t('pids') }}<small>{{ t('planned') }}</small></button>
+          <button v-for="type in contentTypes" :key="type.kind" :class="['work-nav', { active: section === type.section }]" @click="navigate(type.section)">
+            <component :is="type.icon" :size="19" />{{ t(type.label) }}<small v-if="type.status === 'planned'">{{ t('planned') }}</small>
+          </button>
           <div class="work-nav-rule"></div><span class="nav-caption">{{ t('projectGroup') }}</span>
           <button :class="['work-nav', { active: section === 'assets' }]" @click="navigate('assets')"><Database :size="19" />{{ t('assetLibrary') }}</button>
           <button :class="['work-nav', { active: section === 'settings' }]" @click="navigate('settings')"><Settings2 :size="19" />{{ t('projectSettings') }}</button>
         </nav>
       </aside>
-      <main :class="['workbench-main',{editing:selectedTrain}]">
+      <main :class="['workbench-main',{editing:selectedEntry}]">
         <div v-if="openingEntry" class="workspace-loading-overlay"><LoadingProgress :label="t(waitingLabel)" /></div>
         <div v-if="error" class="work-error">{{ error }}<button @click="data ? saveSettings() : load()">{{ t('retry') }}</button></div>
         <div v-if="data?.recovered" class="recovery-banner">{{ t('recoveredProject') }}</div>
         <div v-if="loading" class="workspace-loading"><LoadingProgress :label="t('loadingProject')" /></div>
         <template v-if="!loading && data">
           <template v-if="section === 'overview'">
-            <div class="workspace-heading"><div><h1>{{ t('projectOverview') }}</h1><p>{{ t('overviewSubtitle') }}</p></div><button class="new-train" @click="startCreate('train')"><Plus :size="22" />{{ t('newTrain') }}</button></div>
+            <div class="workspace-heading"><div><h1>{{ t('projectOverview') }}</h1><p>{{ t('overviewSubtitle') }}</p></div><button class="new-train" @click="startCreate(defaultContent)"><Plus :size="22" />{{ t(defaultContent.createLabel) }}</button></div>
             <section class="summary-card"><span class="summary-label">{{ t('projectLabel') }}</span><h2>{{ data.name }}</h2><p>{{ data.description || t('projectSummary') }}</p><span class="summary-target">{{ data.namespace }}</span></section>
             <section class="content-types"><h2>{{ t('contentTypes') }}</h2><p>{{ t('contentTypesHint') }}</p><div class="type-cards">
-              <button class="type-card" @click="navigate('trains')"><TrainFront :size="30" /><span><strong>{{ t('trains') }}</strong><small>{{ t('trainTypeHint') }}</small></span><ArrowRight :size="18" /></button>
-              <button class="type-card" @click="navigate('rails')"><TrainTrack :size="30" /><span><strong>{{ t('rails') }}</strong><small>{{ t('railTypeHint') }}</small></span><ArrowRight :size="18" /></button>
-              <button class="type-card" @click="navigate('objects')"><TreePine :size="30" /><span><strong>{{ t('decorativeObjects') }}</strong><small>{{ t('objectTypeHint') }}</small></span><ArrowRight :size="18" /></button>
-              <button class="type-card planned-card" @click="navigate('pids')"><Monitor :size="30" /><span><strong>{{ t('pids') }}</strong><small>{{ t('pidsTypeHint') }}</small></span><em>{{ t('planned') }}</em></button>
+              <button v-for="type in contentTypes" :key="type.kind" :class="['type-card', { 'planned-card': type.status === 'planned' }]" @click="navigate(type.section)">
+                <component :is="type.icon" :size="30" />
+                <span><strong>{{ t(type.label) }}</strong><small>{{ t(type.hint) }}</small></span>
+                <em v-if="type.status === 'planned'">{{ t('planned') }}</em><ArrowRight v-else :size="18" />
+              </button>
             </div></section>
-            <section class="recent-content"><div class="recent-heading"><div><h2>{{ t('recentlyEdited') }}</h2><p>{{ t('recentlyEditedHint') }}</p></div><button @click="navigate('all')">{{ t('viewAll') }}<ArrowRight :size="16" /></button></div><div class="content-table"><div class="content-table-head"><span>{{ t('itemName') }}</span><span>{{ t('itemType') }}</span><span>{{ t('itemLastEdited') }}</span></div><button v-for="item in recentItems" :key="item.id" class="content-row" @click="openTrain(item)"><span class="item-name"><span class="item-icon"><component :is="contentIcon(item.kind)" :size="22" /></span><span><strong>{{ item.name }}</strong><small>{{ contentLabel(item.kind) }}</small></span></span><span class="item-kind"><component :is="contentIcon(item.kind)" :size="16" />{{ contentLabel(item.kind) }}</span><span>{{ formatDate(item.updatedAt) }}</span><MoreHorizontal :size="18" /></button><div v-if="!recentItems.length" class="content-empty"><TrainFront :size="30" /><strong>{{ t('noContent') }}</strong><span>{{ t('noContentHint') }}</span></div></div></section>
+            <section class="recent-content"><div class="recent-heading"><div><h2>{{ t('recentlyEdited') }}</h2><p>{{ t('recentlyEditedHint') }}</p></div><button @click="navigate('all')">{{ t('viewAll') }}<ArrowRight :size="16" /></button></div><div class="content-table"><div class="content-table-head"><span>{{ t('itemName') }}</span><span>{{ t('itemType') }}</span><span>{{ t('itemLastEdited') }}</span></div><button v-for="item in recentItems" :key="`${item.kind}:${item.id}`" class="content-row" @click="openContent(item)"><span class="item-name"><span class="item-icon"><component :is="contentTypeForKind(item.kind).icon" :size="22" /></span><span><strong>{{ item.name }}</strong><small>{{ t(contentTypeForKind(item.kind).label) }}</small></span></span><span class="item-kind"><component :is="contentTypeForKind(item.kind).icon" :size="16" />{{ t(contentTypeForKind(item.kind).label) }}</span><span>{{ formatDate(item.updatedAt) }}</span><MoreHorizontal :size="18" /></button><div v-if="!recentItems.length" class="content-empty"><TrainFront :size="30" /><strong>{{ t('noContent') }}</strong><span>{{ t('noContentHint') }}</span></div></div></section>
           </template>
           <template v-else>
-            <div class="workspace-heading"><div><h1>{{ selectedTrain?.name || sectionTitle }}</h1><p>{{ selectedTrain ? (selectedTrain.kind === 'eye_candy' ? t('eyeCandyEditorHint') : selectedTrain.kind === 'rail' ? t('railEditorHint') : t('trainEditorHint')) : section === 'objects' ? t('objectTypeHint') : section === 'rails' ? t('railTypeHint') : section === 'trains' ? t('trainTypeHint') : section === 'all' ? t('contentTypesHint') : section === 'assets' ? t('assetsHint') : section === 'settings' ? t('projectSettingsHint') : t('plannedHint') }}</p></div><button v-if="section === 'trains' || section === 'rails' || section === 'objects' || section === 'all'" class="new-train" @click="startCreate(section === 'objects' ? 'eye_candy' : section === 'rails' ? 'rail' : 'train')"><Plus :size="22" />{{ section === 'objects' ? t('newEyeCandy') : section === 'rails' ? t('newRail') : t('newTrain') }}</button></div>
-            <template v-if="section === 'trains' || section === 'rails' || section === 'objects' || section === 'all'"><Suspense v-if="selectedTrain"><component :is="selectedTrain.kind === 'eye_candy' ? EyeCandyEditor : selectedTrain.kind === 'rail' ? RailEditor : TrainEditor" ref="trainEditor" :key="selectedTrain.id" :project-path="project.path" :entry="selectedTrain" @back="leaveTrain" @deleted="removedEntry" @export="openExport" @ready="applyPendingIssue" @changed="updateEntry" @status="saveStatus=$event" @error="error=$event" /><template #fallback><div class="workspace-loading"><LoadingProgress :label="t('openingEditor')" /></div></template></Suspense><template v-else><label class="content-search"><Search :size="18" /><input v-model="query" :placeholder="t('contentSearch')" /></label><div class="content-table list-table"><div class="content-table-head"><span>{{ t('itemName') }}</span><span>{{ t('itemType') }}</span><span>{{ t('itemLastEdited') }}</span></div><button v-for="item in visibleItems" :key="item.id" class="content-row" @click="openTrain(item)"><span class="item-name"><span class="item-icon"><component :is="contentIcon(item.kind)" :size="22" /></span><span><strong>{{ item.name }}</strong><small>{{ contentLabel(item.kind) }}</small></span></span><span class="item-kind"><component :is="contentIcon(item.kind)" :size="16" />{{ contentLabel(item.kind) }}</span><span>{{ formatDate(item.updatedAt) }}</span><MoreHorizontal :size="18" /></button><div v-if="!visibleItems.length" class="content-empty"><TrainFront :size="30" /><strong>{{ section === 'objects' ? t('noEyeCandy') : section === 'trains' ? t('noTrains') : t('noContent') }}</strong><span>{{ section === 'objects' ? t('eyeCandyEmpty') : section === 'rails' ? t('railEmpty') : section === 'trains' ? t('noTrainsHint') : t('noContentHint') }}</span></div></div></template></template>
+            <div class="workspace-heading">
+              <div><h1>{{ selectedEntry?.name || sectionTitle }}</h1><p>{{ sectionHint }}</p></div>
+              <button v-if="creatableType" class="new-train" @click="startCreate(creatableType)"><Plus :size="22" />{{ t(creatableType.createLabel) }}</button>
+            </div>
+            <template v-if="creatableType">
+              <Suspense v-if="selectedEntry && activeEditor">
+                <component
+                  :is="activeEditor.editor"
+                  ref="contentEditor"
+                  :key="`${selectedEntry.kind}:${selectedEntry.id}`"
+                  :project-path="project.path"
+                  :entry="selectedEntry"
+                  v-on="activeEditor.deletable ? { deleted: removedEntry } : {}"
+                  @back="leaveContent"
+                  @export="openExport"
+                  @ready="applyPendingIssue"
+                  @changed="updateEntry"
+                  @status="saveStatus=$event"
+                  @error="error=$event"
+                />
+                <template #fallback><div class="workspace-loading"><LoadingProgress :label="t('openingEditor')" /></div></template>
+              </Suspense>
+              <template v-else><label class="content-search"><Search :size="18" /><input v-model="query" :placeholder="t('contentSearch')" /></label><div class="content-table list-table"><div class="content-table-head"><span>{{ t('itemName') }}</span><span>{{ t('itemType') }}</span><span>{{ t('itemLastEdited') }}</span></div><button v-for="item in visibleItems" :key="`${item.kind}:${item.id}`" class="content-row" @click="openContent(item)"><span class="item-name"><span class="item-icon"><component :is="contentTypeForKind(item.kind).icon" :size="22" /></span><span><strong>{{ item.name }}</strong><small>{{ t(contentTypeForKind(item.kind).label) }}</small></span></span><span class="item-kind"><component :is="contentTypeForKind(item.kind).icon" :size="16" />{{ t(contentTypeForKind(item.kind).label) }}</span><span>{{ formatDate(item.updatedAt) }}</span><MoreHorizontal :size="18" /></button><div v-if="!visibleItems.length" class="content-empty"><TrainFront :size="30" /><strong>{{ t(section === 'all' ? 'noContent' : creatableType.emptyTitle) }}</strong><span>{{ t(section === 'all' ? 'noContentHint' : creatableType.emptyHint) }}</span></div></div></template></template>
             <form v-else-if="section === 'settings'" class="settings-panel" @submit.prevent="saveSettings"><section class="cover-settings"><div class="cover-preview"><ProjectArtwork :path="project.path" :revision="coverRevision" /></div><div><h3>{{ t('projectCover') }}</h3><p>{{ t('projectCoverHint') }}</p><div class="cover-actions"><button type="button" :disabled="coverBusy" @click="coverInput?.click()"><Upload :size="15" />{{ t('uploadCover') }}</button><button type="button" :disabled="coverBusy" @click="changeCover(null)">{{ t('removeCover') }}</button></div><input ref="coverInput" type="file" accept="image/png,image/jpeg,image/webp" hidden @change="coverSelected" /></div></section><LoadingProgress v-if="coverBusy || settingsBusy" :label="t('saving')" /><label>{{ t('namespace') }}<input v-model="settingsNamespace" pattern="[a-z0-9_.-]+" required /><small>{{ t('namespaceHint') }}</small></label><label>{{ t('description') }}<textarea v-model="settingsDescription" rows="4" /></label><button class="new-train" type="submit" :disabled="settingsBusy">{{ t('saveSettings') }}</button></form>
             <Suspense v-else-if="section==='assets'"><AssetLibrary :project-path="project.path" @error="error=$event" /><template #fallback><div class="workspace-loading"><LoadingProgress :label="t('loadingAssets')" /></div></template></Suspense>
-            <div v-else class="placeholder-panel"><Monitor :size="42" /><h2>{{ sectionTitle }}</h2><p>{{ t('plannedHint') }}</p></div>
+            <div v-else-if="sectionType" class="placeholder-panel"><component :is="sectionType.icon" :size="42" /><h2>{{ sectionTitle }}</h2><p>{{ t('plannedHint') }}</p></div>
           </template>
         </template>
       </main>
     </div>
-    <Transition name="studio-dialog"><div v-if="creating" class="work-modal-scrim" @click.self="creating = false"><form class="work-modal" @submit.prevent="submitTrain"><div><h2>{{ creationLabel }}</h2><button type="button" :aria-label="t('close')" @click="creating = false"><X :size="18" /></button></div><label>{{ creatingKind === 'eye_candy' ? t('eyeCandyName') : creatingKind === 'rail' ? t('railName') : t('trainName') }}<input v-model="trainName" autofocus maxlength="80" :placeholder="creatingKind === 'eye_candy' ? t('eyeCandyNamePlaceholder') : creatingKind === 'rail' ? t('railNamePlaceholder') : t('trainNamePlaceholder')" /></label><LoadingProgress v-if="busy" :label="t('saving')" /><footer><button type="button" @click="creating = false">{{ t('cancel') }}</button><button type="submit" :disabled="busy || !trainName.trim()">{{ creationAction }}</button></footer></form></div></Transition>
+    <Transition name="studio-dialog"><div v-if="creating" class="work-modal-scrim" @click.self="creating = false"><form class="work-modal" @submit.prevent="submitContent"><div><h2>{{ t(creatingType.createLabel) }}</h2><button type="button" :aria-label="t('close')" @click="creating = false"><X :size="18" /></button></div><label>{{ t(creatingType.nameLabel) }}<input v-model="contentName" autofocus maxlength="80" :placeholder="t(creatingType.namePlaceholder)" /></label><LoadingProgress v-if="busy" :label="t('saving')" /><footer><button type="button" @click="creating = false">{{ t('cancel') }}</button><button type="submit" :disabled="busy || !contentName.trim()">{{ t(creatingType.createAction) }}</button></footer></form></div></Transition>
     <Transition name="studio-dialog"><div v-if="exportOpen" class="work-modal-scrim" @click.self="exportOpen = false"><form class="work-modal export-modal" @submit.prevent="submitExport"><div><h2>{{ t('exportPack') }}</h2><button type="button" :aria-label="t('close')" @click="exportOpen=false"><X :size="18" /></button></div><label>{{ t('exportTarget') }}<select v-model="exportOptions.target" @change="changeTarget"><option value="mtr4">MTR 4</option><option value="mtr3_nte">MTR 3 + NTE</option></select></label><label>{{ t('minecraftVersion') }}<select v-model="exportOptions.minecraftVersion"><option v-for="version in exportOptions.target === 'mtr4' ? ['1.20.4'] : mtr3Versions" :key="version">{{ version }}</option></select></label><label v-if="exportOptions.target==='mtr4'">{{ t('modelFormat') }}<select v-model="exportOptions.modelFormat"><option value="obj">OBJ</option><option value="mqo">MQO</option></select></label><label v-if="bbmodelAvailable">{{ t('bbmodelExportFormat') }}<select v-model="exportOptions.bbmodelFormat" @change="exportIssues=[]"><option value="obj">{{ t('convertBbmodelToObj') }}</option><option value="bbmodel">{{ t('keepBbmodel') }}</option></select><small>{{ t(exportOptions.target === 'mtr3_nte' ? 'bbmodelMtr3Hint' : 'bbmodelExportHint') }}</small></label><label class="export-visibility"><input v-model="exportOptions.onlyVisible" type="checkbox" /><span>{{ t('onlyExportVisible') }}<small>{{ t('onlyExportVisibleHint') }}</small></span></label><div v-if="exportIssues.length" class="export-issues"><button v-for="(issue,index) in exportIssues" :key="index" type="button" :class="issue.severity" @click="openIssue(issue)"><AlertTriangle :size="15" /><span>{{ issue.message }}</span></button></div><LoadingProgress v-if="exportBusy" :label="t(exportStage)" /><footer><button type="button" @click="exportOpen=false">{{ t('cancel') }}</button><button type="submit" :disabled="exportBusy">{{ exportBusy ? t(exportStage) : t('continueExport') }}</button></footer></form></div></Transition>
     <div v-if="notice" class="work-notice" role="status">{{ notice }}<button @click="notice = ''"><X :size="16" /></button></div>
   </div>

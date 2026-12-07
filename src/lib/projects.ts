@@ -4,7 +4,8 @@ import { t } from '../i18n'
 import { bindPreviewTextures, packMetallicRoughness } from './preview-glb'
 
 export interface ProjectSummary { name: string; path: string; lastOpened: number }
-export interface ContentEntry { id: string; kind: string; name: string; file: string; updatedAt: number; resources?: string[] }
+export interface ContentIdentity { id: string; kind: string }
+export interface ContentEntry extends ContentIdentity { name: string; file: string; updatedAt: number; resources?: string[] }
 export interface ProjectData { name: string; namespace: string; description: string; content: ContentEntry[]; path: string; recovered: boolean }
 export type PlacementPreset = 'all' | 'first' | 'last' | 'odd' | 'even' | 'every' | 'custom'
 export interface CarPlacementRule { preset: PlacementPreset; every?: number; offset: number; whitelist: string; blacklist: string }
@@ -29,7 +30,7 @@ export interface TextureCatalogItem { hash: string; name: string; width: number;
 export interface AssetCatalog { models: ModelCatalogItem[]; textures: TextureCatalogItem[] }
 export interface ImportAnalysis { format: ModelFormat; missingDependencies: string[]; parts: ModelPartSummary[]; warnings: string[] }
 export interface ExportOptions { target: 'mtr4' | 'mtr3_nte'; minecraftVersion: string; modelFormat: 'obj' | 'mqo'; onlyVisible?: boolean; bbmodelFormat?: 'obj' | 'bbmodel' }
-export interface ValidationIssue { severity: 'error' | 'warning'; message: string; trainId?: string; railId?: string; eyeCandyId?: string; carriageId?: string; layerId?: string | null; field?: string }
+export interface ValidationIssue { severity: 'error' | 'warning'; message: string; content?: ContentIdentity; trainId?: string; railId?: string; eyeCandyId?: string; carriageId?: string; layerId?: string | null; field?: string }
 export interface ExportReport { path: string; fileCount: number; warnings: ValidationIssue[] }
 
 let browserActivePath = ''
