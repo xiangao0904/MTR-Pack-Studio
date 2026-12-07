@@ -50,7 +50,7 @@ export const en = {
   trainConflict: 'This train changed since it was opened. Reload it before saving again.',
   workspaceEyebrow: 'YOUR CREATIVE WORKSPACE', libraryEyebrow: 'YOUR LIBRARY', recentEyebrow: 'PICK UP WHERE YOU LEFT OFF', packEyebrow: 'MTR RESOURCE PACK PROJECT',
   gridView: 'Grid view', listView: 'List view', more: 'More options', trySearch: 'Try another name or path.', today: 'Today',
-  productTagline: 'Build · Design · For MTRmod',
+  productTagline: 'Create resource packs for the MTR mod',
   newPlaceholder: 'My Train Pack', projectFile: 'Project file',
   projectFileHint: 'D:\\MTR Packs\\Urban Rail Collection.mtrpack', projectFileHelp: 'Choose where to save the project file.',
   browse: 'Browse',

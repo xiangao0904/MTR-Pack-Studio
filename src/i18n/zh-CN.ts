@@ -52,7 +52,7 @@ export const zhCN = {
   trainConflict: '此列车在打开后已被修改。请重新加载后再保存。',
   workspaceEyebrow: '创作工作区', libraryEyebrow: '项目库', recentEyebrow: '继续上次的工作', packEyebrow: 'MTR 资源包项目',
   gridView: '网格视图', listView: '列表视图', more: '更多选项', trySearch: '试试其他名称或路径。', today: '今天',
-  productTagline: '为 MTR 模组制作资源包',
+  productTagline: '为MTR模组制作资源包',
   newPlaceholder: '我的列车包', projectFile: '项目文件',
   projectFileHint: 'D:\\MTR Packs\\城市轨道交通.mtrpack', projectFileHelp: '选择项目文件的保存位置。',
   browse: '浏览',
