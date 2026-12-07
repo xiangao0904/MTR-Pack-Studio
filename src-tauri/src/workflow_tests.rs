@@ -53,7 +53,7 @@ fn asset_catalog_recovers_model_textures_and_reuses_identical_imports() {
     container.index.asset_thumbnail_hashes.insert(first.id.clone(),thumbnail_hash.clone());
     let mut train=TrainDefinition::new("Train","train");train.carriages[0].body_models.push(new_model_layer(&first));
     container.index.content.push(ContentEntry{id:train.id.clone(),kind:"train".into(),name:train.name.clone(),file:"train.json".into(),updated_at:0,resources:vec![]});
-    write_train_document(&mut container,0,&train).unwrap();container.commit().unwrap();
+    write_document(&mut container,0,&train).unwrap();container.commit().unwrap();
     container.index.texture_names.clear(); // Earlier projects had no explicit texture catalog.
     let catalog=asset_catalog(&mut container).unwrap();
     assert_eq!(catalog.models.len(),1);assert_eq!(catalog.models[0].references.len(),1);
@@ -120,7 +120,7 @@ fn pbr_import_bindings_and_images_survive_reopen_and_glb_conversion() {
     fs::write(root.join("body.mtl"),"newmtl paint\nKd 1 1 1\nd 0.6\nPm 0.8\nPr 0.3\nKe 0.2 0.1 0\nmap_Kd base.png\nnorm normal.png\nmap_Pm metal.png\nmap_Pr rough.png\nmap_Ke emission.png\nmap_AO ao.png\n").unwrap();
     let source=root.join("body.obj");fs::write(&source,"mtllib body.mtl\no shell\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl paint\nf 1/1 2/2 3/3\n").unwrap();
     let path=root.join("pbr.mtrpack");let mut container=Container::create(&path,"PBR").unwrap();let train=TrainDefinition::new("Train","train");
-    container.index.content.push(ContentEntry{id:train.id.clone(),kind:"train".into(),name:train.name.clone(),file:"train.json".into(),updated_at:0,resources:vec![]});write_train_document(&mut container,0,&train).unwrap();container.commit().unwrap();
+    container.index.content.push(ContentEntry{id:train.id.clone(),kind:"train".into(),name:train.name.clone(),file:"train.json".into(),updated_at:0,resources:vec![]});write_document(&mut container,0,&train).unwrap();container.commit().unwrap();
     let imported=import_model_into(&mut container,&train.id,&train.carriages[0].id,"body",source.to_str().unwrap(),&BTreeMap::new(),Some(train.revision)).unwrap();
     let original=asset_preview(&mut container,&imported.asset,&[]).unwrap();let json=glb_json(&original);let material=&json["materials"][0];
     assert_eq!(material["alphaMode"],"BLEND");assert!((material["pbrMetallicRoughness"]["roughnessFactor"].as_f64().unwrap()-0.3).abs()<1e-6);
@@ -133,15 +133,15 @@ fn pbr_import_bindings_and_images_survive_reopen_and_glb_conversion() {
     assert_eq!(json["samplers"][0]["minFilter"],9987);
     let replacement=container.put_blob(&png([0,128,255,255]),"image/png").unwrap();
     let binding=MaterialBinding{material_id:"material-0".into(),texture_asset_id:None,properties:MaterialProperties{metalness:Some(1.0),roughness:Some(0.12),opacity:Some(0.4),alpha_mode:Some(AlphaMode::Blend),normal_scale:Some(0.5),maps:BTreeMap::from([(TextureChannel::Normal,replacement.clone())]),..Default::default()}};
-    let mut train=imported.train;train.carriages[0].body_models[0].material_bindings=vec![binding.clone()];write_train_document(&mut container,0,&train).unwrap();container.commit().unwrap();drop(container);
-    let mut reopened=Container::open(&path).unwrap();let restored=read_train_document(&mut reopened,0).unwrap();assert_eq!(restored,train);assert!(reopened.read_blob(&replacement).is_ok());
+    let mut train=imported.train;train.carriages[0].body_models[0].material_bindings=vec![binding.clone()];write_document(&mut container,0,&train).unwrap();container.commit().unwrap();drop(container);
+    let mut reopened=Container::open(&path).unwrap();let restored=read_document::<TrainDefinition>(&mut reopened,0).unwrap();assert_eq!(restored,train);assert!(reopened.read_blob(&replacement).is_ok());
     let preview=asset_preview(&mut reopened,&imported.asset,&[binding]).unwrap();let edited=glb_json(&preview);assert_eq!(edited["materials"][0]["normalTexture"]["scale"],0.5);assert_eq!(edited["materials"][0]["pbrMetallicRoughness"]["metallicFactor"],1.0);
     assert_eq!(asset_preview(&mut reopened,&imported.asset,&[]).unwrap(),original);
     let lab_spec=reopened.put_blob(&png([80,231,200,254]),"image/png").unwrap();
     let lab_normal=reopened.put_blob(&png([100,140,160,42]),"image/png").unwrap();
     let mut train=restored;train.carriages[0].body_models[0].material_bindings[0].properties.maps=BTreeMap::from([(TextureChannel::LabNormal,lab_normal.clone()),(TextureChannel::LabSpecular,lab_spec.clone())]);
-    write_train_document(&mut reopened,0,&train).unwrap();reopened.commit().unwrap();drop(reopened);
-    let mut reopened=Container::open(&path).unwrap();let restored=read_train_document(&mut reopened,0).unwrap();assert_eq!(restored,train);
+    write_document(&mut reopened,0,&train).unwrap();reopened.commit().unwrap();drop(reopened);
+    let mut reopened=Container::open(&path).unwrap();let restored=read_document::<TrainDefinition>(&mut reopened,0).unwrap();assert_eq!(restored,train);
     assert!(reopened.read_blob(&lab_spec).is_ok()&&reopened.read_blob(&lab_normal).is_ok());
     let preview=asset_preview(&mut reopened,&imported.asset,&restored.carriages[0].body_models[0].material_bindings).unwrap();let json=glb_json(&preview);let m=&json["materials"][0];
     assert_eq!(m["extras"]["labPbr"],true);assert_eq!(m["normalTexture"]["scale"],1.0);
@@ -167,7 +167,7 @@ fn textured_import_reopens_and_replacement_is_independent() {
     let mut container = Container::create(&path, "Workflow").unwrap();
     let train = TrainDefinition::new("Train", "train");
     container.index.content.push(ContentEntry { id: train.id.clone(), kind: "train".into(), name: train.name.clone(), file: "train.json".into(), updated_at: 0, resources: vec![] });
-    write_train_document(&mut container, 0, &train).unwrap(); container.commit().unwrap();
+    write_document(&mut container, 0, &train).unwrap(); container.commit().unwrap();
     let mut image_bytes = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])).write_to(&mut image_bytes, image::ImageFormat::Png).unwrap();
     fs::write(root.join("paint.png"), image_bytes.into_inner()).unwrap();
@@ -190,9 +190,9 @@ fn textured_import_reopens_and_replacement_is_independent() {
     let mut train = imported.train; train.carriages[0].body_models[0].material_bindings = bindings;
     container.index.cover_hash = Some(hash.clone()); train.carriages[0].thumbnail_hash = Some(hash.clone());
     train.carriages[0].thumbnail_model_signature = Some("studio-thumbnail-v2".into());
-    write_train_document(&mut container,0,&train).unwrap(); container.commit().unwrap(); drop(container);
+    write_document(&mut container,0,&train).unwrap(); container.commit().unwrap(); drop(container);
     let mut reopened = Container::open(&path).unwrap();
-    let restored = read_train_document(&mut reopened,0).unwrap(); assert_eq!(restored,train);
+    let restored = read_document::<TrainDefinition>(&mut reopened,0).unwrap(); assert_eq!(restored,train);
     assert_eq!(reopened.index.cover_hash.as_deref(),Some(hash.as_str()));
     assert_eq!(reopened.read_blob(&hash).unwrap(),png);
     // Missing dependencies and invalid slots must not mutate the active index.
@@ -239,7 +239,7 @@ fn authored_train_round_trips_and_exports_all_three_formats() {
     let mut container=Container::create(&source,"Studio Acceptance").unwrap();
     let mut train=TrainDefinition::new("Studio Metro","studio_metro");train.mtr3_base_train_type="sp1900".into();
     container.index.content.push(ContentEntry{id:train.id.clone(),kind:"train".into(),name:train.name.clone(),file:"train.json".into(),updated_at:0,resources:vec![]});
-    write_train_document(&mut container,0,&train).unwrap();container.commit().unwrap();
+    write_document(&mut container,0,&train).unwrap();container.commit().unwrap();
     for (slot,file) in [("body","body.obj"),("bogie1","bogie.obj"),("bogie2","bogie.obj")] {
         train=import_model_into(&mut container,&train.id,&train.carriages[0].id,slot,fixtures.join(file).to_str().unwrap(),&BTreeMap::new(),Some(train.revision)).unwrap().train;
     }
@@ -249,9 +249,9 @@ fn authored_train_round_trips_and_exports_all_three_formats() {
     assert_eq!(bogie_one.document_hash,bogie_two.document_hash);
     let car_id=train.carriages[0].id.clone();
     train.preview_consist=vec![domain::PreviewCarriage{carriage_id:car_id.clone(),reversed:false},domain::PreviewCarriage{carriage_id:car_id.clone(),reversed:false},domain::PreviewCarriage{carriage_id:car_id,reversed:true}];
-    write_train_document(&mut container,0,&train).unwrap();container.commit().unwrap();drop(container);
+    write_document(&mut container,0,&train).unwrap();container.commit().unwrap();drop(container);
     let moved=directory.join("moved.mtrpack");fs::rename(&source,&moved).unwrap();
-    let mut container=Container::open(&moved).unwrap();assert_eq!(read_train_document(&mut container,0).unwrap(),train);
+    let mut container=Container::open(&moved).unwrap();assert_eq!(read_document::<TrainDefinition>(&mut container,0).unwrap(),train);
     let body=read_asset(&mut container,&train.carriages[0].body_models[0].asset_id).unwrap();
     let preview=asset_preview(&mut container,&body,&[]).unwrap();assert_eq!(glb_json(&preview)["images"].as_array().unwrap().len(),2);
     for (name,target,version,format) in [("mtr4-obj","mtr4","1.20.4","obj"),("mtr4-mqo","mtr4","1.20.4","mqo"),("mtr3-nte","mtr3_nte","1.20.1","obj")] {
@@ -267,11 +267,55 @@ fn authored_train_round_trips_and_exports_all_three_formats() {
 }
 
 #[test]
+fn asset_catalog_reports_shared_layers_and_textures_across_content_types() {
+    let root = std::env::temp_dir().join(format!("mtr-shared-references-{}", Uuid::new_v4()));
+    let mut container = Container::create(&root.join("shared.mtrpack"), "Shared").unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/studio-train/body.obj");
+    let asset = import_model_asset_into(&mut container, &source, &BTreeMap::new()).unwrap();
+    let texture = asset.dependencies.iter().find(|dependency| dependency.media_type == "image/png").unwrap();
+    let mut layer = new_model_layer(&asset);
+    layer.material_bindings.push(MaterialBinding {
+        material_id: "material-0".into(),
+        texture_asset_id: Some(texture.hash.clone()),
+        properties: Default::default(),
+    });
+
+    let mut train = TrainDefinition::new("Train", "train");
+    train.carriages[0].name = "First carriage".into();
+    train.carriages[0].bogie_1_models.push(layer.clone());
+    let mut rail = RailDefinition::new("Track", "track");
+    rail.models.push(layer.clone());
+    let mut eye_candy = EyeCandyDefinition::new("Bench", "bench");
+    eye_candy.models.push(layer);
+    commit_edit(&mut container, |container| {
+        append_document(container, &train)?;
+        append_document(container, &rail)?;
+        append_document(container, &eye_candy)?;
+        Ok(())
+    }).unwrap();
+    let rail_index = entry_index::<RailDefinition>(&container, &rail.id).unwrap();
+    assert!(read_document::<EyeCandyDefinition>(&mut container, rail_index).is_err());
+    assert!(write_document(&mut container, rail_index, &eye_candy).is_err());
+
+    let expected = [
+        format!("Train / First carriage / {}", asset.name),
+        format!("Track / {}", asset.name),
+        format!("Bench / {}", asset.name),
+    ];
+    let catalog = asset_catalog(&mut container).unwrap();
+    assert_eq!(catalog.models[0].references, expected);
+    let references = &catalog.textures.iter().find(|item| item.hash == texture.hash).unwrap().references;
+    assert!(references.starts_with(&expected));
+    drop(container);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rail_documents_preserve_revision_references_and_reopen() {
     let root=std::env::temp_dir().join(format!("mtr-rails-{}",Uuid::new_v4())); fs::create_dir_all(&root).unwrap();
     let path=root.join("rails.mtrpack"); let mut container=Container::create(&path,"Rails").unwrap();
     let entry=create_rail_into(&mut container,"Track","track").unwrap();
-    let rail=read_rail_document(&mut container,0).unwrap(); assert_eq!(rail.repeat_interval,0.6);
+    let rail=read_document::<RailDefinition>(&mut container,0).unwrap(); assert_eq!(rail.repeat_interval,0.6);
     assert!(update_rail_into(&mut container,rail.clone(),0).unwrap_err().contains("changed"));
     let source=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../public/models/rail.obj");
     let imported=import_rail_model_into(&mut container,&entry.id,&source,&BTreeMap::new(),1).unwrap();
@@ -288,10 +332,10 @@ fn rail_documents_preserve_revision_references_and_reopen() {
     let before_failed_commit=serde_json::to_vec(&container.index).unwrap();
     assert!(update_rail_into(&mut container,imported.rail.clone(),2).is_err());
     assert_eq!(before_failed_commit,serde_json::to_vec(&container.index).unwrap());
-    assert_eq!(read_rail_document(&mut container,0).unwrap(),imported.rail);
+    assert_eq!(read_document::<RailDefinition>(&mut container,0).unwrap(),imported.rail);
     container.index.generation=generation;
     container.compact().unwrap(); drop(container);
-    let mut reopened=Container::open(&path).unwrap(); assert_eq!(read_rail_document(&mut reopened,0).unwrap(),imported.rail);
+    let mut reopened=Container::open(&path).unwrap(); assert_eq!(read_document::<RailDefinition>(&mut reopened,0).unwrap(),imported.rail);
     assert!(!asset_preview(&mut reopened,&imported.asset,&[]).unwrap().is_empty());
     drop(reopened);fs::remove_dir_all(root).unwrap();
 }
@@ -347,7 +391,7 @@ fn eye_candy_round_trips_with_revision_checks_references_and_atomic_failures() {
     let before=serde_json::to_vec(&container.index).unwrap();assert!(update_eye_candy_into(&mut container,edited.clone(),3).is_err());assert_eq!(before,serde_json::to_vec(&container.index).unwrap());
     assert!(delete_eye_candy_from(&mut container,&entry.id).is_err());assert_eq!(before,serde_json::to_vec(&container.index).unwrap());container.index.generation=generation;
     container.compact().unwrap();drop(container);let mut reopened=Container::open(&path).unwrap();
-    assert_eq!(read_eye_candy_document(&mut reopened,0).unwrap(),edited);assert!(!asset_preview(&mut reopened,&imported.asset,&[]).unwrap().is_empty());
+    assert_eq!(read_document::<EyeCandyDefinition>(&mut reopened,0).unwrap(),edited);assert!(!asset_preview(&mut reopened,&imported.asset,&[]).unwrap().is_empty());
     delete_eye_candy_from(&mut reopened,&entry.id).unwrap();assert!(reopened.index.content.is_empty());assert!(asset_catalog(&mut reopened).unwrap().models[0].references.is_empty());
     drop(reopened);fs::remove_dir_all(root).unwrap();
 }
@@ -375,7 +419,7 @@ fn eye_candy_replaces_one_model_and_rejects_multi_model_updates_atomically() {
     let before = serde_json::to_vec(&container.index).unwrap();
     assert!(import_eye_candy_model_into(&mut container, &entry.id, &fixtures.join("bogie.obj"), &BTreeMap::new(), 3).is_err());
     assert_eq!(before, serde_json::to_vec(&container.index).unwrap());
-    assert_eq!(read_eye_candy_document(&mut container, 0).unwrap(), edited);
+    assert_eq!(read_document::<EyeCandyDefinition>(&mut container, 0).unwrap(), edited);
     container.index.generation = generation;
 
     // Legacy files may still be read, but their next explicit import replaces all layers.
@@ -383,7 +427,7 @@ fn eye_candy_replaces_one_model_and_rejects_multi_model_updates_atomically() {
     let mut extra = legacy.models[0].clone();
     extra.id = Uuid::new_v4().to_string();
     legacy.models.push(extra);
-    write_eye_candy_document(&mut container, 0, &legacy).unwrap();
+    write_document(&mut container, 0, &legacy).unwrap();
     container.commit().unwrap();
     let replacement = import_eye_candy_model_into(&mut container, &entry.id, &fixtures.join("bogie.obj"), &BTreeMap::new(), 3).unwrap();
     assert_eq!(replacement.eye_candy.models.len(), 1);
@@ -399,7 +443,7 @@ fn eye_candy_replaces_one_model_and_rejects_multi_model_updates_atomically() {
     container.compact().unwrap();
     drop(container);
     let mut reopened = Container::open(&path).unwrap();
-    assert_eq!(read_eye_candy_document(&mut reopened, 0).unwrap(), replacement.eye_candy);
+    assert_eq!(read_document::<EyeCandyDefinition>(&mut reopened, 0).unwrap(), replacement.eye_candy);
     drop(reopened);
     fs::remove_dir_all(root).unwrap();
 }
@@ -410,7 +454,7 @@ fn blockbench_train_import_reopens_and_exports_with_eye_candy_in_both_targets() 
     let path=root.join("acceptance.mtrpack");let mut container=Container::create(&path,"BBMODEL and Eye Candy Acceptance").unwrap();
     let mut train=TrainDefinition::new("Blockbench Train","blockbench_train");train.mtr3_base_train_type="sp1900".into();
     let id=train.id.clone();let car=train.carriages[0].id.clone();
-    container.index.content.push(ContentEntry {id:id.clone(),kind:"train".into(),name:train.name.clone(),file:format!("content/trains/{id}.json"),updated_at:0,resources:vec![]});write_train_document(&mut container,0,&train).unwrap();container.commit().unwrap();
+    container.index.content.push(ContentEntry {id:id.clone(),kind:"train".into(),name:train.name.clone(),file:format!("content/trains/{id}.json"),updated_at:0,resources:vec![]});write_document(&mut container,0,&train).unwrap();container.commit().unwrap();
     let source=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mtr4-4.0.5/bogie_1.bbmodel");
     let result=import_model_into(&mut container,&id,&car,"body",&source.to_string_lossy(),&BTreeMap::new(),Some(1)).unwrap();
     assert_eq!(result.asset.source_format,domain::ModelFormat::Bbmodel);assert_eq!(container.read_blob(&result.asset.source_hash).unwrap(),fs::read(&source).unwrap());
@@ -422,7 +466,7 @@ fn blockbench_train_import_reopens_and_exports_with_eye_candy_in_both_targets() 
     let prop_source=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/studio-train/body.obj");
     let imported=import_eye_candy_model_into(&mut container,&entry.id,&prop_source,&BTreeMap::new(),1).unwrap();let mut prop=imported.eye_candy;prop.models[0].transform.scale=[0.25;3];
     let prop=update_eye_candy_into(&mut container,prop,2).unwrap();container.compact().unwrap();drop(container);
-    let mut container=Container::open(&path).unwrap();assert_eq!(read_train_document(&mut container,0).unwrap(),train);assert_eq!(read_eye_candy_document(&mut container,1).unwrap(),prop);
+    let mut container=Container::open(&path).unwrap();assert_eq!(read_document::<TrainDefinition>(&mut container,0).unwrap(),train);assert_eq!(read_document::<EyeCandyDefinition>(&mut container,1).unwrap(),prop);
     let acceptance=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/acceptance");fs::create_dir_all(&acceptance).unwrap();
     for target in ["mtr4","mtr3_nte"] {for choice in ["bbmodel","obj"] {
         let options=ExportOptions {target:target.into(),minecraft_version:if target=="mtr4"{"1.20.4"}else{"1.20.1"}.into(),model_format:"obj".into(),only_visible:false,bbmodel_format:choice.into()};

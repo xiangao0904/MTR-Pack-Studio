@@ -1,6 +1,7 @@
 use crate::{
     container::Container,
-    domain::{AssetDefinition, ModelLayer, ModelTransform, EyeCandyDefinition, RailDefinition, TrainDefinition},
+    content::load_for_export,
+    domain::{AssetDefinition, CarriageDefinition, ModelLayer, ModelTransform, EyeCandyDefinition, RailDefinition, TrainDefinition},
     model::{ModelDocument, ModelMaterial, ModelPart},
 };
 use serde::{Deserialize, Serialize};
@@ -47,29 +48,11 @@ pub struct ExportReport {
 }
 
 pub fn load_trains(container: &mut Container) -> Result<Vec<TrainDefinition>, String> {
-    let entries: Vec<_> = container
-        .index
-        .content
-        .iter()
-        .filter(|entry| entry.kind == "train")
-        .cloned()
-        .collect();
-    let mut trains = Vec::new();
-    for entry in entries {
-        let hash = entry
-            .resources
-            .first()
-            .ok_or_else(|| format!("Train {} has no document.", entry.name))?;
-        let bytes = container.read_blob(hash)?;
-        let train: TrainDefinition = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("Invalid train {}: {e}", entry.name))?;
-        trains.push(train);
-    }
-    Ok(trains)
+    load_for_export(container)
 }
 
 pub fn train_uses_bbmodels(container: &mut Container, train: &TrainDefinition, only_visible: bool) -> bool {
-    train.carriages.iter().flat_map(|carriage| carriage.body_models.iter().chain(&carriage.bogie_1_models).chain(&carriage.bogie_2_models))
+    train.carriages.iter().flat_map(CarriageDefinition::model_layers)
         .filter(|layer| !only_visible || layer.visible)
         .any(|layer| crate::read_asset(container, &layer.asset_id).is_ok_and(|asset| asset.source_format == crate::domain::ModelFormat::Bbmodel && (!only_visible || asset.parts.iter().any(|part|!layer.hidden_parts.contains(&part.id)))))
 }
@@ -328,11 +311,7 @@ pub fn validate(
                     );
                 }
             }
-            for layer in carriage
-                .body_models
-                .iter()
-                .chain(&carriage.bogie_1_models)
-                .chain(&carriage.bogie_2_models)
+            for layer in carriage.model_layers()
             {
                 if options.only_visible && !layer.visible {
                     continue;
@@ -844,11 +823,84 @@ fn build_mtr3(
 }
 
 pub fn load_eye_candies(container: &mut Container) -> Result<Vec<EyeCandyDefinition>, String> {
-    let entries: Vec<_> = container.index.content.iter().filter(|e| e.kind == "eye_candy").cloned().collect();
-    entries.into_iter().map(|entry| {
-        let hash = entry.resources.first().ok_or_else(|| format!("Eye candy {} has no document.", entry.name))?;
-        serde_json::from_slice(&container.read_blob(hash)?).map_err(|e| format!("Invalid eye candy {}: {e}", entry.name))
-    }).collect()
+    load_for_export(container)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StaticModelKind {
+    Rail,
+    EyeCandy,
+}
+
+impl StaticModelKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Rail => "Rail",
+            Self::EyeCandy => "Eye candy",
+        }
+    }
+}
+
+fn validate_static_bindings(document: &ModelDocument, layer: &ModelLayer, validate_properties: bool) -> Result<(), String> {
+    for binding in &layer.material_bindings {
+        if validate_properties {
+            binding.properties.validate()?;
+        }
+        if !document.materials.iter().any(|material| material.id == binding.material_id) {
+            return Err(format!("Unknown material binding: {}", binding.material_id));
+        }
+    }
+    Ok(())
+}
+
+fn validate_static_models(
+    container: &mut Container,
+    layers: &[ModelLayer],
+    options: &ExportOptions,
+    kind: StaticModelKind,
+    mut report: impl FnMut(Option<&ModelLayer>, &str, String),
+) {
+    let label = kind.label();
+    let mut geometry = false;
+    for layer in layers.iter().filter(|layer| !options.only_visible || layer.visible) {
+        let result = (|| -> Result<(), String> {
+            let (asset, mut document) = load_asset(container, &layer.asset_id)?;
+            if kind == StaticModelKind::EyeCandy {
+                validate_static_bindings(&document, layer, true)?;
+            }
+            apply_layer_edits(&mut document, layer, options.only_visible)?;
+            geometry |= !document.parts.is_empty();
+            for part in &document.parts {
+                if part.positions.is_empty() || part.indices.is_empty() || part.indices.len() % 3 != 0
+                    || part.indices.iter().any(|i| *i as usize >= part.positions.len())
+                    || (!part.normals.is_empty() && part.normals.len() != part.positions.len())
+                    || (!part.texcoords.is_empty() && part.texcoords.len() != part.positions.len())
+                    || part.positions.iter().flatten().chain(part.normals.iter().flatten()).chain(part.texcoords.iter().flatten()).any(|v| !v.is_finite()) {
+                    return Err(format!("Part {} contains invalid mesh data.", part.name));
+                }
+                if part.material.is_some_and(|index| index >= document.materials.len()) {
+                    return Err(format!("{label} part references a missing material."));
+                }
+            }
+            if kind == StaticModelKind::Rail {
+                validate_static_bindings(&document, layer, false)?;
+            }
+            for material in &document.materials {
+                if material.color.iter().any(|value| !value.is_finite()) {
+                    return Err(format!("{label} material has an invalid color."));
+                }
+                pbr_texture_bundle(container, &asset, Some(material), layer, false)?;
+            }
+            if !layer.part_rules.is_empty() {
+                return Err(format!("Train placement rules cannot be applied to {} models.", label.to_ascii_lowercase()));
+            }
+            Ok(())
+        })();
+        if let Err(error) = result { report(Some(layer), "models", error); }
+    }
+    if !geometry {
+        report(None, "models", format!("{label} has no exportable geometry. Import a model or make a layer visible."));
+    }
 }
 
 fn validate_eye_candies(container: &mut Container, eye_candies: &[EyeCandyDefinition], options: &ExportOptions, issues: &mut Vec<ValidationIssue>) {
@@ -862,36 +914,7 @@ fn validate_eye_candies(container: &mut Container, eye_candies: &[EyeCandyDefini
         }
         if eye_candy.name.trim().is_empty() { report(None, "name", "Eye candy needs a display name.".into()); }
         if eye_candy.color.len() != 6 || !eye_candy.color.chars().all(|c| c.is_ascii_hexdigit()) { report(None, "color", "Eye candy color must contain six hexadecimal digits.".into()); }
-        let mut geometry = false;
-        for layer in eye_candy.models.iter().filter(|l| !options.only_visible || l.visible) {
-            let result = (|| -> Result<(), String> {
-                let (asset, mut doc) = load_asset(container, &layer.asset_id)?;
-                for binding in &layer.material_bindings {
-                    binding.properties.validate()?;
-                    if !doc.materials.iter().any(|m| m.id == binding.material_id) { return Err(format!("Unknown material binding: {}", binding.material_id)); }
-                }
-                apply_layer_edits(&mut doc, layer, options.only_visible)?;
-                geometry |= !doc.parts.is_empty();
-                for part in &doc.parts {
-                    if part.positions.is_empty() || part.indices.is_empty() || part.indices.len() % 3 != 0
-                        || part.indices.iter().any(|i| *i as usize >= part.positions.len())
-                        || (!part.normals.is_empty() && part.normals.len() != part.positions.len())
-                        || (!part.texcoords.is_empty() && part.texcoords.len() != part.positions.len())
-                        || part.positions.iter().flatten().chain(part.normals.iter().flatten()).chain(part.texcoords.iter().flatten()).any(|v| !v.is_finite()) {
-                        return Err(format!("Part {} contains invalid mesh data.", part.name));
-                    }
-                    if part.material.is_some_and(|i| i >= doc.materials.len()) { return Err("Eye candy part references a missing material.".into()); }
-                }
-                for material in &doc.materials {
-                    if material.color.iter().any(|v| !v.is_finite()) { return Err("Eye candy material has an invalid color.".into()); }
-                    pbr_texture_bundle(container, &asset, Some(material), layer, false)?;
-                }
-                if !layer.part_rules.is_empty() { return Err("Train placement rules cannot be applied to eye candy models.".into()); }
-                Ok(())
-            })();
-            if let Err(error) = result { report(Some(layer), "models", error); }
-        }
-        if !geometry { report(None, "models", "Eye candy has no exportable geometry. Import a model or make a layer visible.".into()); }
+        validate_static_models(container, &eye_candy.models, options, StaticModelKind::EyeCandy, report);
     }
 }
 
@@ -922,11 +945,7 @@ fn build_eye_candies(container: &mut Container, options: &ExportOptions, files: 
 }
 
 pub fn load_rails(container: &mut Container) -> Result<Vec<RailDefinition>, String> {
-    let entries: Vec<_> = container.index.content.iter().filter(|e| e.kind == "rail").cloned().collect();
-    entries.into_iter().map(|entry| {
-        let hash = entry.resources.first().ok_or_else(|| format!("Rail {} has no document.", entry.name))?;
-        serde_json::from_slice(&container.read_blob(hash)?).map_err(|e| format!("Invalid rail {}: {e}", entry.name))
-    }).collect()
+    load_for_export(container)
 }
 
 fn validate_rails(container: &mut Container, rails: &[RailDefinition], options: &ExportOptions, issues: &mut Vec<ValidationIssue>) {
@@ -941,35 +960,7 @@ fn validate_rails(container: &mut Container, rails: &[RailDefinition], options: 
         if !rail.repeat_interval.is_finite() || rail.repeat_interval <= 0.0 {
             report(None, "repeatInterval", "Rail repeat interval must be finite and greater than zero.".into());
         }
-        let mut geometry = false;
-        for layer in rail.models.iter().filter(|l| !options.only_visible || l.visible) {
-            let result = (|| -> Result<(), String> {
-                let (asset, mut doc) = load_asset(container, &layer.asset_id)?;
-                apply_layer_edits(&mut doc, layer, options.only_visible)?;
-                geometry |= !doc.parts.is_empty();
-                for part in &doc.parts {
-                    if part.positions.is_empty() || part.indices.is_empty() || part.indices.len() % 3 != 0
-                        || part.indices.iter().any(|i| *i as usize >= part.positions.len())
-                        || (!part.normals.is_empty() && part.normals.len() != part.positions.len())
-                        || (!part.texcoords.is_empty() && part.texcoords.len() != part.positions.len())
-                        || part.positions.iter().flatten().chain(part.normals.iter().flatten()).chain(part.texcoords.iter().flatten()).any(|v| !v.is_finite()) {
-                        return Err(format!("Part {} contains invalid mesh data.", part.name));
-                    }
-                    if part.material.is_some_and(|i| i >= doc.materials.len()) { return Err("Rail part references a missing material.".into()); }
-                }
-                for binding in &layer.material_bindings {
-                    if !doc.materials.iter().any(|m| m.id == binding.material_id) { return Err(format!("Unknown material binding: {}", binding.material_id)); }
-                }
-                for material in &doc.materials {
-                    if material.color.iter().any(|v| !v.is_finite()) { return Err("Rail material has an invalid color.".into()); }
-                    pbr_texture_bundle(container, &asset, Some(material), layer, false)?;
-                }
-                if !layer.part_rules.is_empty() { return Err("Train placement rules cannot be applied to rail models.".into()); }
-                Ok(())
-            })();
-            if let Err(error) = result { report(Some(layer), "models", error); }
-        }
-        if !geometry { report(None, "models", "Rail has no exportable geometry. Import a model or make a layer visible.".into()); }
+        validate_static_models(container, &rail.models, options, StaticModelKind::Rail, report);
     }
 }
 

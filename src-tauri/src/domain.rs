@@ -78,6 +78,12 @@ pub struct CarriageDefinition {
     #[serde(default)] pub bogie_2_models: Vec<ModelLayer>,
 }
 
+impl CarriageDefinition {
+    pub fn model_layers(&self) -> impl Iterator<Item = &ModelLayer> {
+        self.body_models.iter().chain(&self.bogie_1_models).chain(&self.bogie_2_models)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EndConfiguration {
@@ -142,6 +148,12 @@ pub struct MaterialBinding {
     pub material_id: String,
     #[serde(default)] pub texture_asset_id: Option<String>,
     #[serde(default)] pub properties: crate::material::MaterialProperties,
+}
+
+impl MaterialBinding {
+    pub fn texture_hashes(&self) -> impl Iterator<Item = &String> {
+        self.texture_asset_id.iter().chain(self.properties.maps.values())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
