@@ -136,7 +136,7 @@ onBeforeUnmount(stop)
       <header class="door-heading">
         <h2>{{ t('objectAnimation') }}</h2>
       </header>
-      <section v-if="target" :key="selectedKey" class="object-animation">
+      <section v-if="target" :key="selectedKey" class="object-animation" data-editor-history>
         <p class="object-name">{{ target.name }}</p>
         <label>{{ t('animationType') }}
           <select :value="selectedDoor ? 'door' : 'none'" @change="updateDoor(($event.target as HTMLSelectElement).value === 'door' ? {} : null)">
@@ -147,8 +147,8 @@ onBeforeUnmount(stop)
         <template v-if="selectedDoor">
           <label>{{ t('doorSide') }}<select :value="selectedDoor.side" @change="updateDoor({ side: ($event.target as HTMLSelectElement).value as DoorSide })"><option value="left">{{ t('left') }}</option><option value="right">{{ t('right') }}</option></select></label>
           <label>{{ t('preset') }}<select :value="selectedDoor.preset" @change="updateDoor({ preset: ($event.target as HTMLSelectElement).value as DoorPreset })"><option v-for="preset in doorPresets" :key="preset" :value="preset">{{ t(preset) }}</option></select></label>
-          <label v-if="selectedDoor.preset === 'plugFast' || selectedDoor.preset === 'plugSlow'">{{ t('doorOutward') }}<input type="number" step="0.01" min="0" :value="selectedDoor.outward" @change="updateDistance('outward', $event)" /></label>
-          <label>{{ t('doorTravel') }}<input type="number" step="0.01" :value="selectedDoor.longitudinal" @change="updateDistance('longitudinal', $event)" /></label>
+          <label v-if="selectedDoor.preset === 'plugFast' || selectedDoor.preset === 'plugSlow'">{{ t('doorOutward') }}<input type="number" step="0.01" min="0" :value="selectedDoor.outward" :data-editor-history-value="selectedDoor.outward" @change="updateDistance('outward', $event)" /></label>
+          <label>{{ t('doorTravel') }}<input type="number" step="0.01" :value="selectedDoor.longitudinal" :data-editor-history-value="selectedDoor.longitudinal" @change="updateDistance('longitudinal', $event)" /></label>
         </template>
       </section>
       <p v-else>{{ t('selectAnimationObject') }}</p>

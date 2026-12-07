@@ -183,7 +183,12 @@ export function useEditorSession<T extends EditorDocument>(
     const key = event.key.toLowerCase()
     if (key !== 'z' && key !== 'y') return
     const target = event.target instanceof HTMLElement ? event.target : undefined
-    if (target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])') && !target.closest('.material-editor')) return
+    if (target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) {
+      if (!target.closest('.material-editor, [data-editor-history]')) return
+      // Let the input handle undo while the user is typing an uncommitted number.
+      if (target instanceof HTMLInputElement && target.dataset.editorHistoryValue !== undefined &&
+          target.value !== target.dataset.editorHistoryValue) return
+    }
     event.preventDefault()
     void travelHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo')
   }
