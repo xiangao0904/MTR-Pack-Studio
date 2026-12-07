@@ -14,7 +14,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { getModelPreview, getModelAsset, type RailDefinition, type MaterialBinding, type MaterialProperties, type RenderStage } from '../lib/projects'
 import { t } from '../i18n'
-import { ThumbnailRefreshTracker } from '../lib/thumbnail-refresh'
+import { needsThumbnail } from '../lib/thumbnail-refresh'
 import { PreviewModelCache } from '../lib/preview-model-cache'
 
 export interface PreviewTransform { translation: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] }
@@ -107,8 +107,6 @@ function stopRendering() {
 }
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
-const requestedThumbnails = new Map<string, string>()
-const thumbnailRefresh = new ThumbnailRefreshTracker()
 let pointerStart = new THREE.Vector2()
 // This budget covers parsed buffers and decoded images. The active scene may exceed it.
 const parsedCache = new PreviewModelCache<THREE.Group>(16, 128 * 1024 * 1024, disposeObject)
@@ -347,7 +345,7 @@ async function rebuild() {
   const previous = content
   if (previous) previewRoot.remove(previous)
   content = group; previewRoot.add(content)
-  activeContentSignature = signature
+  activeContentSignature = complete ? signature : ''
   const retainPrevious = !!previous && [...contentCache.values()].includes(previous)
   if (!retainPrevious) pipeline?.clearMaterials()
   environment?.replaceObjects(previous,content,previewRoot,retainPrevious)
@@ -370,7 +368,7 @@ async function rebuild() {
     frameContent(false)
     hasFramedContent = true
   }
-  if (complete) observeThumbnail()
+  observeThumbnail()
   emit('ready')
 }
 async function loadProjectRail(rail: RailDefinition) {
@@ -553,25 +551,21 @@ function captureThumbnail(carriageId: string, signature: string) {
   }
   if(data)emit('thumbnail', carriageId, signature, Uint8Array.from(atob(data.split(',')[1]!), character => character.charCodeAt(0)))
 }
-function queueThumbnail() {
-  if (thumbnailTimer !== undefined) window.clearTimeout(thumbnailTimer)
-  thumbnailTimer = undefined
-  const carriageId = props.thumbnailCarriageId, signature = props.thumbnailModelSignature
-  if (!carriageId || !signature || signature === props.thumbnailSavedSignature || requestedThumbnails.get(carriageId) === signature || !props.assets.length) return
-  thumbnailTimer = window.setTimeout(() => {
-    thumbnailTimer = undefined
-    if (disposed || carriageId !== props.thumbnailCarriageId || signature !== props.thumbnailModelSignature || activeContentSignature !== contentSignature()) return
-    requestedThumbnails.set(carriageId,signature)
-    try { captureThumbnail(carriageId,signature) }
-    catch(cause) { requestedThumbnails.delete(carriageId);emit('error',cause instanceof Error?cause.message:String(cause)) }
-  },900)
-}
 function observeThumbnail() {
   if (thumbnailTimer !== undefined) window.clearTimeout(thumbnailTimer)
   thumbnailTimer = undefined
-  if (!thumbnailRefresh.shouldRefresh(props.thumbnailCarriageId,props.thumbnailModelSignature,props.thumbnailSavedSignature)) return
+  const carriageId = props.thumbnailCarriageId
+  const signature = props.thumbnailModelSignature
+  if (!carriageId || !signature || !needsThumbnail(signature, props.thumbnailSavedSignature)) return
   if (activeContentSignature !== contentSignature()) return
-  queueThumbnail()
+
+  thumbnailTimer = window.setTimeout(() => {
+    thumbnailTimer = undefined
+    if (disposed || carriageId !== props.thumbnailCarriageId || signature !== props.thumbnailModelSignature ||
+      !needsThumbnail(signature, props.thumbnailSavedSignature) || activeContentSignature !== contentSignature()) return
+    try { captureThumbnail(carriageId, signature) }
+    catch (cause) { emit('error', cause instanceof Error ? cause.message : String(cause)) }
+  }, 900)
 }
 function updateEnvironment() {
   lightingTween=undefined
