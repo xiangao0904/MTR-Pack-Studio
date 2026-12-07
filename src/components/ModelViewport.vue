@@ -651,7 +651,7 @@ function updateViewportSettings() {
   if(previous?.pixelTextures!==settings.pixelTextures)filterModelTextures(previewRoot,renderer.capabilities.getMaxAnisotropy(),settings.pixelTextures)
   pipeline?.setAO(settings.ambientOcclusion && !props.wireframe)
   pipeline?.setIndirect(props.wireframe?0:settings.indirectIntensity*(props.renderMode==='minecraft'?minecraftAtmosphere(settings).illumination:1))
-  if(!previous || previous.lightAzimuth!==settings.lightAzimuth || previous.lightElevation!==settings.lightElevation || previous.timeOfDay!==settings.timeOfDay || previous.lightSize!==settings.lightSize || previous.shadowQuality!==settings.shadowQuality)renderer.shadowMap.needsUpdate=true
+  if(!previous || previous.lightAzimuth!==settings.lightAzimuth || previous.lightElevation!==settings.lightElevation || previous.timeOfDay!==settings.timeOfDay || previous.sunAzimuthOffset!==settings.sunAzimuthOffset || previous.lightSize!==settings.lightSize || previous.shadowQuality!==settings.shadowQuality)renderer.shadowMap.needsUpdate=true
   if(props.renderMode==='minecraft')scheduleMinecraftReflections()
   else if(environmentMap.needsUpdate(props.renderMode,settings)) {
     if(skyTimer!==undefined)clearTimeout(skyTimer)

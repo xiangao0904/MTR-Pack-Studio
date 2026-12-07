@@ -6,12 +6,16 @@ export function previewLightDirection(settings: Pick<ViewportSettings, 'lightAzi
   const a = THREE.MathUtils.degToRad(settings.lightAzimuth), e = THREE.MathUtils.degToRad(settings.lightElevation)
   return new THREE.Vector3(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e))
 }
-export function minecraftSunDirection(settings: Pick<ViewportSettings,'timeOfDay'>) {
-  const phase=(settings.timeOfDay-6)*Math.PI/12
-  const elevation=Math.sin(phase)*THREE.MathUtils.degToRad(65)
-  return new THREE.Vector3(Math.cos(phase)*Math.cos(elevation),Math.sin(elevation),Math.sin(phase)*Math.cos(elevation))
+type MinecraftSunSettings = Pick<ViewportSettings, 'timeOfDay' | 'sunAzimuthOffset'>
+
+export function minecraftSunDirection(settings: MinecraftSunSettings) {
+  const phase = (settings.timeOfDay - 6) * Math.PI / 12
+  const elevation = Math.sin(phase) * THREE.MathUtils.degToRad(65)
+  const azimuth = phase - THREE.MathUtils.degToRad(settings.sunAzimuthOffset)
+  const horizontal = Math.cos(elevation)
+  return new THREE.Vector3(Math.cos(azimuth) * horizontal, Math.sin(elevation), Math.sin(azimuth) * horizontal)
 }
-export function minecraftKeyLightDirection(settings: Pick<ViewportSettings,'timeOfDay'>) {
+export function minecraftKeyLightDirection(settings: MinecraftSunSettings) {
   const sun=minecraftSunDirection(settings)
   // A dim night fill follows the same azimuth; clamping elevation avoids a light flip at sunset.
   return sun.setY(Math.max(.12,sun.y)).normalize()
@@ -50,7 +54,7 @@ export class PreviewEnvironmentMap {
   constructor(renderer: THREE.WebGLRenderer) { this.renderer = renderer; this.generator = new THREE.PMREMGenerator(renderer) }
   needsUpdate(mode: PreviewRenderMode, settings: ViewportSettings) { return this.signature !== this.key(mode,settings) }
   private key(mode: PreviewRenderMode, settings: ViewportSettings) {
-    return mode === 'minecraft' ? `${mode}-${settings.timeOfDay}-${settings.cloudCover}-${settings.skyHaze}-${settings.lightSize}` : `${mode}-${settings.lightAzimuth}-${settings.lightElevation}`
+    return mode === 'minecraft' ? `${mode}-${settings.timeOfDay}-${settings.sunAzimuthOffset}-${settings.cloudCover}-${settings.skyHaze}-${settings.lightSize}` : `${mode}-${settings.lightAzimuth}-${settings.lightElevation}`
   }
   update(mode: PreviewRenderMode, settings: ViewportSettings) {
     const signature = this.key(mode,settings)

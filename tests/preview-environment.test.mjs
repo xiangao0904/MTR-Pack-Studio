@@ -146,6 +146,44 @@ test('sun and light agree and shadow frustum includes model plus low-angle groun
   f.dispose()
 })
 
+test('Minecraft sun offset rotates the sky and shadow light without changing the time-of-day lighting', () => {
+  const f = fixture()
+  const map = new PreviewEnvironmentMap({})
+  const bakedDirections = []
+  map.sky.bake = (_renderer, _settings, direction) => {
+    bakedDirections.push(direction.clone())
+    return map.sky.texture
+  }
+  map.skyCube.fromEquirectangularTexture = () => map.skyCube
+  map.generator.fromEquirectangular = () => new THREE.WebGLRenderTarget(4, 4)
+  try {
+    const settings = { ...defaultViewportSettings('minecraft'), timeOfDay: 17 }
+    map.update('minecraft', settings)
+    f.environment.apply(f.root, 'minecraft', settings)
+    const light = f.scene.getObjectByProperty('type', 'DirectionalLight')
+    const intensity = light.intensity
+    const color = light.color.clone()
+    const direction = light.position.clone().sub(light.target.position).normalize()
+
+    const rotated = { ...settings, sunAzimuthOffset: 180 }
+    assert.equal(map.needsUpdate('minecraft', rotated), true)
+    map.update('minecraft', rotated)
+    assert.equal(map.needsUpdate('minecraft', rotated), false)
+    light.shadow.needsUpdate = false
+    assert.equal(f.environment.updateSettings('minecraft', rotated), true)
+    const expected = new THREE.Vector3(-direction.x, direction.y, -direction.z)
+    assert.ok(light.position.clone().sub(light.target.position).normalize().distanceTo(expected) < 1e-10)
+    assert.equal(bakedDirections.length, 2)
+    assert.ok(bakedDirections[1].distanceTo(expected) < 1e-10)
+    assert.equal(light.shadow.needsUpdate, true)
+    assert.equal(light.intensity, intensity)
+    assert.ok(light.color.equals(color))
+  } finally {
+    map.dispose()
+    f.dispose()
+  }
+})
+
 test('dusk lights train surfaces warmly without a sunset direction flip',()=>{
   const f=fixture(),settings={...defaultViewportSettings('minecraft'),timeOfDay:18.25}
   f.environment.apply(f.root,'minecraft',settings)

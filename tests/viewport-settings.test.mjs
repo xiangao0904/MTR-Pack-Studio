@@ -27,3 +27,9 @@ test('time of day covers midnight through the full day',()=>{
   assert.equal(formatTimeOfDay(18.25),'18:15')
   assert.equal(formatTimeOfDay(24),'00:00')
 })
+
+test('Minecraft sun direction starts at the existing default and clamps saved offsets', () => {
+  assert.equal(normalizeViewportSettings('minecraft', { timeOfDay: 18 }).sunAzimuthOffset, 0)
+  assert.equal(normalizeViewportSettings('minecraft', { sunAzimuthOffset: 135 }).sunAzimuthOffset, 135)
+  assert.equal(normalizeViewportSettings('minecraft', { sunAzimuthOffset: 540 }).sunAzimuthOffset, 360)
+})

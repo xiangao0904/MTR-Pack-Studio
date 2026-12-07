@@ -152,7 +152,7 @@ export class PreviewEnvironment {
     light.color.copy(atmosphere?.sun??new THREE.Color(0xffffff))
     if(atmosphere&&this.fill){this.fill.color.copy(atmosphere.horizon).lerp(atmosphere.zenith,.35);this.fill.intensity=atmosphere.fillFactor*this.settings.environmentIntensity}
     if (previous.shadowQuality !== this.settings.shadowQuality) light.shadow.mapSize.setScalar(this.settings.shadowQuality==='high'?4096:2048)
-    if (previous.lightAzimuth !== this.settings.lightAzimuth || previous.lightElevation !== this.settings.lightElevation || previous.timeOfDay !== this.settings.timeOfDay || previous.lightSize !== this.settings.lightSize || previous.shadowQuality !== this.settings.shadowQuality) {
+    if (previous.lightAzimuth !== this.settings.lightAzimuth || previous.lightElevation !== this.settings.lightElevation || previous.timeOfDay !== this.settings.timeOfDay || previous.sunAzimuthOffset !== this.settings.sunAzimuthOffset || previous.lightSize !== this.settings.lightSize || previous.shadowQuality !== this.settings.shadowQuality) {
       const center=this.bounds.getCenter(new THREE.Vector3()),extent=this.bounds.getSize(new THREE.Vector3()),direction=this.lightDirection()
       light.position.copy(center).addScaledVector(direction,Math.max(30,extent.length()*2))
       light.target.position.copy(center)

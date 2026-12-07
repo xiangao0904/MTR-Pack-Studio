@@ -99,4 +99,5 @@ export const zhCN = {
   doorPreviewOnly: '预览设置仅在本次编辑中有效，导出资源包时不会包含。',
   standard: '标准', standardSlow: '标准（慢速）', constant: '匀速', plugFast: '快速塞拉', plugSlow: '慢速塞拉',
   doorOutward: '横向推出（米）', doorTravel: '纵向滑动 Z（米）',
+  sunAzimuthOffset: '太阳方向偏移',
 } satisfies Record<keyof typeof en, string>

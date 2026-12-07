@@ -97,4 +97,5 @@ export const en = {
   doorPreviewOnly: 'Preview settings are temporary and are not included in pack exports.',
   standard: 'Standard', standardSlow: 'Standard (slow)', constant: 'Constant', plugFast: 'Plug fast', plugSlow: 'Plug slow',
   doorOutward: 'Outward (m)', doorTravel: 'Travel Z (m)',
+  sunAzimuthOffset: 'Sun direction offset',
 } as const
