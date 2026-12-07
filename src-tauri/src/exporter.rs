@@ -552,6 +552,7 @@ fn build_mtr4(
                 &base,
                 "body",
                 &carriage.body_models,
+                carriage.model_offset,
                 format,
                 bbmodel_format,
                 only_visible,
@@ -563,6 +564,7 @@ fn build_mtr4(
                 &base,
                 "bogie1",
                 &carriage.bogie_1_models,
+                carriage.model_offset,
                 format,
                 bbmodel_format,
                 only_visible,
@@ -574,6 +576,7 @@ fn build_mtr4(
                 &base,
                 "bogie2",
                 &carriage.bogie_2_models,
+                carriage.model_offset,
                 format,
                 bbmodel_format,
                 only_visible,
@@ -609,6 +612,7 @@ fn build_mtr3_bbmodel(container:&mut Container,train:&TrainDefinition,namespace:
                 let (texture,lab)=pbr_texture_bundle(container,&asset,document.materials.first(),layer,true)?;
                 has_pbr |= lab.is_some();
                 let image=image::load_from_memory(&texture).map_err(|e|e.to_string())?.resize_exact(size[0],size[1],image::imageops::FilterType::Nearest).to_rgba8();
+                crate::bbmodel::translate_model(&mut model, carriage.model_offset)?;
                 crate::bbmodel::shift_model(&mut model,z,height,&identity)?;
                 for part in &document.parts {
                     let(white,black)=if let Some(rule)=layer.part_rules.get(&part.id){rule.expressions()?}else{(white.clone(),black.clone())};
@@ -640,6 +644,7 @@ fn write_mtr4_layers(
     base: &str,
     slot: &str,
     layers: &[ModelLayer],
+    model_offset: [f32; 3],
     format: &str,
     bbmodel_format: &str,
     only_visible: bool,
@@ -658,6 +663,7 @@ fn write_mtr4_layers(
             if document.parts.is_empty() { continue; }
             let suffix = format!("{base}_{slot}_{layer_index}_bbmodel");
             let mut native = crate::bbmodel::native_model(&container.read_blob(&asset.source_hash)?, &document.parts, layer, false)?;
+            crate::bbmodel::translate_model(&mut native, model_offset)?;
             let (bytes,maps)=pbr_texture_bundle(container,&asset,document.materials.first(),layer,true)?;
             let name=store_texture_bundle(files,&format!("assets/{namespace}/textures/vehicle"),bytes,maps)?;
             let texture_path = format!("textures/vehicle/{name}");
@@ -669,6 +675,9 @@ fn write_mtr4_layers(
             continue;
         }
         let format = if asset.source_format == crate::domain::ModelFormat::Bbmodel && bbmodel_format == "obj" { "obj" } else { format };
+        for part in &mut document.parts {
+            translate_carriage_part(part, model_offset, 0.0)?;
+        }
         let groups = material_groups(&document);
         for (group_index, mut parts) in groups {
             let group_name = group_index
@@ -777,9 +786,7 @@ fn build_mtr3(
                     let flip_v = document.flip_v(layer.flip_texture_v);
                     for part in &mut document.parts {
                         part.material = part.material.map(|index| index + offset);
-                        for position in &mut part.positions {
-                            position[2] += z_offset;
-                        }
+                        translate_carriage_part(part, carriage.model_offset, z_offset)?;
                         if flip_v {
                             for uv in &mut part.texcoords {
                                 uv[1] = 1.0 - uv[1];
@@ -1058,6 +1065,26 @@ fn rotate_vector(mut vector: [f32; 3], rotation: [f32; 3]) -> [f32; 3] {
         c * vector[1] - s * vector[2],
         s * vector[1] + c * vector[2],
     ]
+}
+
+fn translate_carriage_part(
+    part: &mut ModelPart,
+    [x, y, z]: [f32; 3],
+    bogie_position: f32,
+) -> Result<(), String> {
+    let offset = [-x, y, z + bogie_position];
+    if offset == [0.0; 3] {
+        return Ok(());
+    }
+    for position in &mut part.positions {
+        for (value, delta) in position.iter_mut().zip(offset) {
+            *value += delta;
+        }
+        if position.iter().any(|value| !value.is_finite()) {
+            return Err("Model offset exceeds supported coordinate range.".into());
+        }
+    }
+    Ok(())
 }
 
 fn transform_part(part: &mut ModelPart, transform: &ModelTransform) -> Result<(), String> {
@@ -1750,6 +1777,7 @@ mod tests {
     #[test]
     fn both_exporters_apply_visibility_and_layer_and_part_transforms() {
         let mut fixture = Fixture::new();
+        fixture.train.carriages[0].model_offset = [1.5, -2.25, 3.25];
         let body = &mut fixture.train.carriages[0].body_models[0];
         body.hidden_parts = vec!["p2".into(), "stale-part".into()];
         body.transform.translation = [10.0, 20.0, 30.0];
@@ -1784,11 +1812,11 @@ mod tests {
             assert_eq!(models.len(), 1);
             let model = std::str::from_utf8(models[0].1).unwrap();
             if option.model_format == "mqo" {
-                assert!(model.contains("1200 2000 3000"), "{model}");
+                assert!(model.contains("-1050 1775 3325"), "{model}");
                 assert_eq!(model.matches("Object ").count(), 1);
             } else {
                 // Export coordinate conversion negates canonical X.
-                assert!(model.contains("v -12 20 30"), "{model}");
+                assert!(model.contains("v -10.5 17.75 33.25"), "{model}");
                 assert_eq!(
                     model.lines().filter(|line| line.starts_with("v ")).count(),
                     3
@@ -2113,6 +2141,8 @@ mod tests {
     #[test]
     fn blockbench_models_export_natively_or_as_obj_with_resolved_mtr4_resources() {
         let mut fixture=Fixture::new();let asset=bbmodel_fixture(&mut fixture);
+        fixture.train.carriages[0].model_offset = [1.5, -2.25, 3.25];
+        fixture.save();
         for choice in ["bbmodel","obj"] {
             let opt=ExportOptions {bbmodel_format:choice.into(),..options("mtr4","mqo")};
             assert!(validate(&mut fixture.container,&opt).unwrap().is_empty());
@@ -2127,7 +2157,9 @@ mod tests {
                     let model:Value=serde_json::from_slice(model).unwrap();assert_eq!(model["elements"].as_array().unwrap().len(),4);assert_eq!(model["textures"].as_array().unwrap().len(),1);assert!(model["textures"][0].get("source").is_none());assert!(model["textures"][0]["relative_path"].as_str().unwrap().starts_with("../../textures/vehicle/"));
                     let property=entry["modelPropertiesResource"].as_str().unwrap().replace(':',"/");let properties=read_json(&files,&format!("assets/{property}"));assert_eq!(properties["parts"][0]["names"][0],model["outliner"][0]["name"]);
                     assert_eq!(entry["flipTextureV"],false);
-                } else {assert!(std::str::from_utf8(model).unwrap().contains("v -0.875 -0.0625 2"));}
+                    assert_eq!(model["elements"][0]["from"], json!([-11.0, -50.0, -84.0]));
+                    assert_eq!(model["outliner"][0]["origin"], json!([-24.0, -36.0, -52.0]));
+                } else {assert!(std::str::from_utf8(model).unwrap().contains("v 0.625 -2.3125 5.25"));}
             }
         }
         fixture.train.carriages[0].body_models[0].transform.translation=[1.0,0.0,0.0];fixture.save();
@@ -2138,6 +2170,7 @@ mod tests {
     #[test]
     fn native_mtr3_bbmodel_uses_one_model_and_atlas_with_bogie_offsets_and_part_rules() {
         let mut fixture=Fixture::new();let asset=bbmodel_fixture(&mut fixture);let id=asset.parts[0].id.clone();
+        fixture.train.carriages[0].model_offset = [1.5, -2.25, 3.25];
         let mut rear=fixture.train.carriages[0].bogie_1_models[0].clone();rear.id="rear-bogie".into();fixture.train.carriages[0].bogie_2_models.push(rear);
         fixture.train.carriages[0].body_models[0].part_rules.insert(id,crate::domain::CarPlacementRule {preset:crate::domain::PlacementPreset::Last,..Default::default()});fixture.save();
         let opt=ExportOptions {bbmodel_format:"bbmodel".into(),..options("mtr3_nte","obj")};assert!(validate(&mut fixture.container,&opt).unwrap().is_empty());
@@ -2146,7 +2179,9 @@ mod tests {
         let model_path=format!("assets/{}",train["model"].as_str().unwrap().replace(':',"/"));let model=read_json(&files,&model_path);
         assert_eq!(model["resolution"],json!({"width":186,"height":231}));assert_eq!(model["outliner"].as_array().unwrap().len(),3);assert_eq!(model["elements"].as_array().unwrap().len(),12);
         assert_eq!(model["elements"][4]["uv_offset"],json!([0,77]));assert_eq!(model["elements"][8]["uv_offset"],json!([0,154]));
-        assert_eq!(model["elements"][4]["from"][2],json!(-144.0));assert_eq!(model["elements"][8]["from"][2],json!(80.0));
+        assert_eq!(model["elements"][0]["from"], json!([-11.0, -50.0, -84.0]));
+        assert_eq!(model["elements"][4]["from"], json!([-11.0, -50.0, -196.0]));
+        assert_eq!(model["elements"][8]["from"], json!([-11.0, -50.0, 28.0]));
         let properties=read_json(&files,&format!("assets/{}",train["model_properties"].as_str().unwrap().replace(':',"/")));
         assert_eq!(properties["parts"][0]["whitelisted_cars"],"-1");assert_eq!(properties["parts"][0]["blacklisted_cars"],"%1");
         for (part,root) in properties["parts"].as_array().unwrap().iter().zip(model["outliner"].as_array().unwrap()){assert_eq!(part["name"],root["name"]);}

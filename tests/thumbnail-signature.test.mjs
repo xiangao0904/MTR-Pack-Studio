@@ -18,6 +18,10 @@ test('thumbnail stays cached for carriage metadata and preview-only changes',()=
 
 test('thumbnail signature tracks model geometry, textures, UVs and visible placement',()=>{
   const f=fixture(),before=f.signature()
+  f.carriage.modelOffset = [1.5, -2.25, 3.25]
+  assert.notEqual(f.signature(), before)
+  f.carriage.modelOffset = [0, 0, 0]
+  assert.equal(f.signature(), before)
   f.layer.flipTextureV=true;assert.notEqual(f.signature(),before)
   f.layer.flipTextureV=false;f.layer.materialBindings.push({materialId:'paint',textureAssetId:'new-texture'});assert.notEqual(f.signature(),before)
   f.layer.materialBindings=[];f.assets.shell.previewHash='glb-b';assert.notEqual(f.signature(),before)

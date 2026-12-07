@@ -65,6 +65,7 @@ pub struct CarriageDefinition {
     #[serde(default)] pub thumbnail_model_signature: Option<String>,
     #[serde(default = "default_length")] pub length: f32,
     #[serde(default = "default_width")] pub width: f32,
+    #[serde(default)] pub model_offset: [f32; 3],
     #[serde(default = "default_bogie_one")] pub bogie_1_position: f32,
     #[serde(default = "default_bogie_two")] pub bogie_2_position: f32,
     #[serde(default)] pub coupling_padding_1: f32,
@@ -253,6 +254,7 @@ impl CarriageDefinition {
     pub fn new(name: &str, export_id: &str) -> Self {
         Self {
             id: Uuid::new_v4().to_string(), export_id: export_id.into(), name: name.into(), thumbnail_hash: None, thumbnail_model_signature: None, length: default_length(), width: default_width(),
+            model_offset: [0.0; 3],
             bogie_1_position: default_bogie_one(), bogie_2_position: default_bogie_two(), coupling_padding_1: 0.0, coupling_padding_2: 0.0,
             end_1: EndConfiguration::default(), end_2: EndConfiguration::default(), placement: CarPlacementRule::default(),
             body_models: Vec::new(), bogie_1_models: Vec::new(), bogie_2_models: Vec::new(),

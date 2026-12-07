@@ -650,6 +650,47 @@ fn validate_mtr3_groups(group: &Value, root: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Apply a carriage translation in viewport metres to Blockbench pixel coordinates.
+pub fn translate_model(model: &mut Value, offset: [f32; 3]) -> Result<(), String> {
+    if offset == [0.0; 3] {
+        return Ok(());
+    }
+    let [x, y, z] = offset;
+    let offset = [-x * 16.0, y * 16.0, -z * 16.0];
+
+    fn translate_field(value: &mut Value, field: &str, offset: [f32; 3]) -> Result<(), String> {
+        let original = vector(value, field, [0.0; 3])?;
+        let shifted: [f32; 3] = std::array::from_fn(|axis| original[axis] + offset[axis]);
+        if shifted.iter().any(|value| !value.is_finite()) {
+            return Err("Model offset exceeds supported coordinate range.".into());
+        }
+        value[field] = json!(shifted);
+        Ok(())
+    }
+
+    fn translate_group(group: &mut Value, offset: [f32; 3]) -> Result<(), String> {
+        if group.is_object() {
+            translate_field(group, "origin", offset)?;
+            if let Some(children) = group.get_mut("children").and_then(Value::as_array_mut) {
+                for child in children {
+                    translate_group(child, offset)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    for cube in model["elements"].as_array_mut().ok_or("Missing BBMODEL elements.")? {
+        for field in ["from", "to", "origin"] {
+            translate_field(cube, field, offset)?;
+        }
+    }
+    for group in model["outliner"].as_array_mut().ok_or("Missing BBMODEL outliner.")? {
+        translate_group(group, offset)?;
+    }
+    Ok(())
+}
+
 /// Shift every cube for static bogie placement and move its UVs into a texture atlas.
 pub fn shift_model(
     model: &mut Value,
