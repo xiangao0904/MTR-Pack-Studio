@@ -14,17 +14,17 @@
     <path d="m-30 962 1250 237m-1250-345 1250 245" stroke="#424d55" stroke-width="4"/>
 
     <!-- The far wheels meet the inner rail, partly hidden behind the apron. -->
-    <g transform="translate(355 85) scale(.94 .88)">
+    <g transform="translate(227 60) scale(.94 .88)">
       <g fill="#202a30" stroke="#303b43" stroke-width="18">
         <ellipse cx="216" cy="944" rx="31" ry="47" transform="rotate(-9 216 944)"/>
         <ellipse cx="448" cy="984" rx="39" ry="51" transform="rotate(-9 448 984)"/>
       </g>
       <path d="m187 903 51 6 18 23 125 19 22-22 69 9 16 29-68-9-24 39-151-25-18-35-53-8Z" fill="#2c373e"/>
     </g>
-    <path d="m446 975 327-35 2 18-327 37Z" fill="#263037"/>
+    <path d="m446 975 199-60 2 18-199 62Z" fill="#263037"/>
 
     <!-- The near bogie is one solid frame around two recessed wheels. -->
-    <path d="m-30 816 689 54 249 31-124 64c-98 17-177 7-254-5l-23 63-70 13-253-51-29-64-185-22Z" fill="#222c32"/>
+    <path d="m-30 816 689 54 249 31-124 64c-94-26-177-19-254-5l-23 63-70 13-253-51-29-64-185-22Z" fill="#222c32"/>
     <g fill="#202a30" stroke="#414d55" stroke-width="20">
       <ellipse cx="216" cy="944" rx="31" ry="47" transform="rotate(-9 216 944)"/>
       <ellipse cx="448" cy="984" rx="39" ry="51" transform="rotate(-9 448 984)"/>
@@ -61,7 +61,7 @@
     </g>
 
     <!-- The apron encloses the underframe; the short coupler sits in its centre. -->
-    <path d="M-30 836 635 884c145 4 302-1 440-13l-43 50c-7 10-11 15-25 17l-71 7 7-35-143 6-13 48c-2 6-7 9-14 10-81 8-177-5-232-12-15-2-21-11-31-26l-13-19c-7-10-17-15-31-17l-304-28c-13-1-20 2-24 15l-9 29-159-20Z" fill="#2b363e"/>
+    <path d="M-30 836 635 884c145 4 302-1 440-13l-43 50c-7 10-11 15-25 17l-71 7 7-35-143 6-13 48c-2 6-7 9-14 10-44 4-62-15-100-20-59-8-96 5-132 8-15-2-21-11-31-26l-13-19c-7-10-17-15-31-17l-304-28c-13-1-20 2-24 15l-9 29-159-20Z" fill="#2b363e"/>
     <path d="m806 921 124-5-6 39-122 6Z" fill="#202a30"/>
     <path d="m821 926 43-3 29 10-2 23-40 4-31-14Z" fill="#354149"/>
     <path d="m842 929 68-5 22 8-1 46-70 5-20-11Z" fill="#303d46"/>
