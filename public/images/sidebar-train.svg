@@ -14,14 +14,14 @@
     <path d="M-30 963 1220 1176v5L-30 965.5Z M-30 900 1220 1051v4L-30 902Z" fill="#424d55"/>
 
     <!-- The far wheels meet the inner rail, partly hidden behind the apron. -->
-    <g transform="translate(262 69) scale(.94 .88)">
+    <g transform="translate(275.61 70.64) scale(.94 .88)">
       <g fill="#202a30" stroke="#303b43" stroke-width="18">
         <ellipse cx="216" cy="944" rx="31" ry="47" transform="rotate(-9 216 944)"/>
         <ellipse cx="448" cy="984" rx="39" ry="51" transform="rotate(-9 448 984)"/>
       </g>
       <path d="m187 903 51 6 18 23 125 19 22-22 69 9 16 29-68-9-24 39-151-25-18-35-53-8Z" fill="#2c373e"/>
     </g>
-    <path d="m446 975 234-51 2 18-234 53Z" fill="#263037"/>
+    <path d="m446 975 247.61-49.36 2 18-247.61 51.36Z" fill="#263037"/>
 
     <!-- The near bogie is one solid frame around two recessed wheels. -->
     <path d="m-30 816 689 54 249 31-124 64c-94-26-177-19-254-5l-23 63-70 13-253-51-29-64-185-22Z" fill="#222c32"/>
