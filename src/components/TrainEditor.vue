@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Box, BoxSelect, ChevronRight, Copy, Eye, EyeOff, FileBox, Grid3X3, Maximize, Plus, RotateCw, Search, Trash2, Upload, Undo2, Redo2, TrainTrack } from '@lucide/vue'
-import type { PreviewLayer } from './ModelViewport.vue'
+import { toPreviewLayer } from '../lib/preview-layer'
+import EditorWorkspace from './EditorWorkspace.vue'
 import LoadingProgress from './LoadingProgress.vue'
 const ModelViewport = defineAsyncComponent(() => import('./ModelViewport.vue'))
 import MaterialEditor from './MaterialEditor.vue'
@@ -13,11 +14,13 @@ import SceneSettingsPanel from './SceneSettingsPanel.vue'
 import DoorPreviewPanel from './DoorPreviewPanel.vue'
 import type { DoorPreviewOffset, DoorPreviewTarget } from '../lib/door-preview'
 import { loadViewportPreferences, type PreviewRenderMode } from '../lib/viewport-settings'
-import { EditorHistory, trainHistorySnapshot } from '../lib/editor-history'
+import { trainHistorySnapshot } from '../lib/editor-history'
+import { useEditorSession, useModelSelection } from '../lib/editor-session'
 import { t } from '../i18n'
-import { getProject, getRail, type RailDefinition, analyzeModelImport, attachModelAsset, chooseModelDependency, chooseModelFile, chooseTextureFile, deleteAsset, importTextureFile, listAssets, listModelAssets, storeImageBytes, getImageAsset, getModelAsset, getTrain, importModel, updateTrain, type AssetCatalog, type AssetDefinition, type CarPlacementRule, type CarriageDefinition, type ContentEntry, type ModelLayer, type TrainDefinition, type ValidationIssue } from '../lib/projects'
+import { getProject, getRail, type RailDefinition, attachModelAsset, deleteAsset, listAssets, storeImageBytes, getImageAsset, getModelAsset, getTrain, importModel, updateTrain, type AssetDefinition, type CarPlacementRule, type CarriageDefinition, type ContentEntry, type ModelLayer, type TrainDefinition, type ValidationIssue } from '../lib/projects'
+import { chooseModelImport, chooseTextureImport, useAssetChoices } from '../lib/asset-workflow'
+import { setMaterialTexture } from '../lib/model-material'
 import { arrangeConsist, matchesPlacement } from '../lib/train-preview'
-import { SaveQueue } from '../lib/save-queue'
 import { carriageThumbnailSignature } from '../lib/thumbnail-signature'
 import { isBuiltInRailId } from '../lib/rail-preview-options'
 
@@ -28,15 +31,11 @@ const editorMode = ref<'model' | 'animation'>('model')
 const doorOffsets = ref<DoorPreviewOffset[]>([])
 const train = ref<TrainDefinition>()
 const selectedCarriageId = ref('')
-const selectedLayerId = ref('')
-const selectedPartId = ref('')
-const selectedInstanceKey = ref('')
+const { selectedLayerId, selectedPartId, selectedInstanceKey, selectModel } = useModelSelection()
 const picker = ref<{kind:'model';slot:'body'|'bogie1'|'bogie2';replace?:ModelLayer}|{kind:'texture';materialId:string;channel?:TextureChannel}>()
-const catalog = ref<AssetCatalog>({models:[],textures:[]})
-const catalogLoading = ref(false)
-let catalogRequest = 0
+const { models: modelChoices, textures: textureChoices, loading: catalogLoading, load: loadAssetChoices } = useAssetChoices(() => props.projectPath)
 const assetQuery = ref('')
-const pickerItems = computed(() => (picker.value?.kind==='model' ? catalog.value.models : catalog.value.textures).filter(item=>item.name.toLowerCase().includes(assetQuery.value.toLowerCase())))
+const pickerItems = computed(() => (picker.value?.kind==='model' ? modelChoices.value : textureChoices.value).filter(item=>item.name.toLowerCase().includes(assetQuery.value.toLowerCase())))
 const vehicleLightsOn = ref(true)
 const projectRails = ref<RailDefinition[]>([])
 const railModelId = ref(localStorage.getItem(`mtr-pack-studio:rail-preview:${props.projectPath}`) || '')
@@ -59,7 +58,8 @@ const renderMode = ref<PreviewRenderMode>(storedRenderMode === 'unlit' ? 'materi
 watch(renderMode, value => localStorage.setItem('mtr-pack-studio:render-mode', value))
 const viewportSettings = ref(loadViewportPreferences())
 watch(viewportSettings, value => localStorage.setItem('mtr-pack-studio:viewport-settings', JSON.stringify(value)), {deep:true})
-const inspector = ref<HTMLElement>()
+const workspace = ref<InstanceType<typeof EditorWorkspace>>()
+const inspector = computed(() => workspace.value?.inspector)
 const storedSceneHeight = Number(localStorage.getItem('mtr-pack-studio:scene-panel-height'))
 const scenePanelHeight = ref(Number.isFinite(storedSceneHeight) && storedSceneHeight >= 120 ? storedSceneHeight : 270)
 watch(scenePanelHeight, value => localStorage.setItem('mtr-pack-studio:scene-panel-height', String(value)))
@@ -91,11 +91,6 @@ function sceneResizeKey(event: KeyboardEvent) {
 }
 const cameraView = ref<'perspective'|'front'|'back'|'left'|'right'|'top'>('perspective')
 const showConsist = ref(false)
-const history = new EditorHistory<TrainDefinition>({ normalize: trainHistorySnapshot })
-let materialGesture: string | undefined
-const historyTick = ref(0)
-const canUndo = computed(() => { void historyTick.value; return !!train.value && (history.canUndo || history.hasChanges(train.value)) })
-const canRedo = computed(() => { void historyTick.value; return !!train.value && history.canRedo && !history.hasChanges(train.value) })
 const tab = ref<Tab>('general')
 const assets = ref<Record<string, AssetDefinition>>({})
 const importing = ref(false)
@@ -129,18 +124,28 @@ function consistKey(instance: object) { let key = consistKeys.get(instance); if 
 const thumbnails = ref<Record<string,string>>({})
 const viewport = ref<{ fitView: () => void }>()
 const editorRoot = ref<HTMLElement>()
-let timer: number | undefined
-let hydrating = true
 let alive = true
 let operationPromise: Promise<void> | undefined
 const thumbnailJobs = new Map<string, Promise<void>>()
-const queue = new SaveQueue(async () => {
-  if (!train.value) return
-  const snapshot = JSON.parse(JSON.stringify(train.value)) as TrainDefinition
-  const updated = await updateTrain(props.projectPath,snapshot,snapshot.revision)
-  hydrating = true; train.value.revision = updated.revision; hydrating = false
-  emit('changed',{...props.entry,name:updated.name,updatedAt:Date.now()})
+const session = useEditorSession(train, {
+  save: snapshot => updateTrain(props.projectPath, snapshot, snapshot.revision),
+  changed: saved => emit('changed', { ...props.entry, name: saved.name, updatedAt: Date.now() }),
+  status: status => emit('status', status),
+  error: cause => emit('error', message(cause)),
+  blocked: () => importing.value || loading.value,
+  normalize: trainHistorySnapshot,
+  operation: () => operationPromise,
+  beforeSave: () => Promise.all([...thumbnailJobs.values()]),
+  prepareRestore: restoreThumbnails,
+  afterRestore: async () => {
+    if (!train.value?.carriages.some(car => car.id === selectedCarriageId.value)) {
+      selectedCarriageId.value = train.value?.carriages[0]?.id ?? ''
+    }
+    if (!layers.value.some(layer => layer.id === selectedLayerId.value)) clearSelection()
+    await loadAssets()
+  },
 })
+const { canUndo, canRedo, flush, flushEdits, travelHistory } = session
 const carriage = computed(() => train.value?.carriages.find(item => item.id === selectedCarriageId.value))
 const modelOffsetAxes = ['axisX', 'axisY', 'axisZ'] as const
 
@@ -181,13 +186,30 @@ const selectedDoorTarget = computed<DoorPreviewTarget | undefined>(() => {
 const thumbnailModelSignature = computed(() => carriage.value && layers.value.length && layers.value.every(layer => !!assets.value[layer.assetId]) ? carriageThumbnailSignature(carriage.value,assets.value) : undefined)
 const hasModels = (car:CarriageDefinition) => !!(car.bodyModels.length+car.bogie1Models.length+car.bogie2Models.length)
 const previewInstances = computed(() => !train.value ? [] : viewMode.value==='consist' ? arrangeConsist(train.value) : carriage.value ? [{carriage:carriage.value,index:0,z:0,reversed:false}] : [])
-const viewportAssets = computed<PreviewLayer[]>(() => previewInstances.value.flatMap(instance => {
-  const car=instance.carriage; const count=previewInstances.value.length; const position=instance.index+1
-  return ([{models:car.bodyModels,offset:0},{models:car.bogie1Models,offset:car.bogie1Position},{models:car.bogie2Models,offset:car.bogie2Position}]).flatMap(group=>group.models.map(layer=>({
-    key:`${instance.index}:${layer.id}`,assetId:layer.assetId,layerId:layer.id,carriageId:car.id,visible:layer.visible,z:instance.z,reversed:instance.reversed,bogieOffset:group.offset,flipV:layer.flipTextureV,legacyUvCorrection:assets.value[layer.assetId]?.legacyUvCorrection,bindings:layer.materialBindings,
-    transform: previewModelTransform(layer, car.modelOffset), partTransforms: layer.partTransforms, renderStage:layer.renderStage, partRenderStages:layer.partRenderStages,
-    hiddenParts:[...(layer.hiddenParts || []), ...(simulateRules.value ? (assets.value[layer.assetId]?.parts||[]).filter(part=>!matchesPlacement(layer.partRules[part.id]||car.placement,position,count)).map(part=>part.id) : [])],
-  })))
+const viewportAssets = computed(() => previewInstances.value.flatMap(instance => {
+  const car = instance.carriage
+  const count = previewInstances.value.length
+  const position = instance.index + 1
+  const groups = [
+    { models: car.bodyModels, offset: 0 },
+    { models: car.bogie1Models, offset: car.bogie1Position },
+    { models: car.bogie2Models, offset: car.bogie2Position },
+  ]
+  return groups.flatMap(group => group.models.map(layer => {
+    const asset = assets.value[layer.assetId]
+    const hiddenByPlacement = simulateRules.value
+      ? asset?.parts.filter(part => !matchesPlacement(layer.partRules[part.id] || car.placement, position, count)).map(part => part.id)
+      : undefined
+    const preview = toPreviewLayer(layer, {
+      key: `${instance.index}:${layer.id}`,
+      carriageId: car.id,
+      z: instance.z,
+      reversed: instance.reversed,
+      bogieOffset: group.offset,
+      hiddenByPlacement,
+    }, asset)
+    return { ...preview, transform: previewModelTransform(layer, car.modelOffset) }
+  }))
 }))
 const viewportGuides=computed(()=>previewInstances.value.map(item=>({key:`${item.index}:${item.carriage.id}`,length:item.carriage.length,width:item.carriage.width,z:item.z,reversed:item.reversed})))
 const filteredCarriages = computed(() => train.value?.carriages.filter(item => item.name.toLowerCase().includes(carriageQuery.value.toLowerCase())) || [])
@@ -210,11 +232,12 @@ const selectedPartRenderStage = computed(() => {
 async function load() {
   try {
     loadFailed.value=false;loading.value=true
-    hydrating=true;train.value=await getTrain(props.projectPath,props.entry.id);selectedCarriageId.value=train.value.carriages[0]?.id||''
-    history.reset(train.value);historyTick.value++;loading.value=false;void loadResources();await nextTick();emit('status','saved');emit('ready')
+    const loaded = await getTrain(props.projectPath, props.entry.id)
+    session.reset(loaded);selectedCarriageId.value=loaded.carriages[0]?.id||''
+    loading.value=false;void loadResources();await nextTick();emit('status','saved');emit('ready')
     requestAnimationFrame(()=>{if(alive)mountViewport.value=true})
   } catch(cause){loadFailed.value=true;emit('error',message(cause));emit('status','failed')}
-  finally{hydrating=false;loading.value=false}
+  finally{loading.value=false}
 }
 async function loadResources() {
   const all=train.value?.carriages.flatMap(car=>[...car.bodyModels,...car.bogie1Models,...car.bogie2Models])||[]
@@ -238,19 +261,10 @@ async function loadResources() {
   await Promise.all([metadata, rails, ...coverTasks]);resourcesLoading.value=false
 }
 async function loadAssets(){await loadResources()}
-watch(train,()=>{if(!hydrating)scheduleSave()},{deep:true,flush:'sync'})
-watch(selectedCarriageId,()=>{selectedLayerId.value='';selectedPartId.value='';selectedInstanceKey.value=''},{flush:'sync'})
-watch(selectedLayerId,()=>{selectedPartId.value=''},{flush:'sync'})
+watch(selectedCarriageId,clearSelection,{flush:'sync'})
 onMounted(()=>{void load();window.addEventListener('keydown',editorShortcut)})
-onBeforeUnmount(()=>{alive=false;window.removeEventListener('keydown',editorShortcut);if(timer)window.clearTimeout(timer);if(materialGesture)void flush().catch(()=>{});Object.values(thumbnails.value).forEach(url=>URL.revokeObjectURL(url))})
-function scheduleSave(){queue.markDirty();emit('status','saving');if(timer)window.clearTimeout(timer);timer=undefined;if(!materialGesture)timer=window.setTimeout(()=>void flush().catch(()=>{}),800)}
-async function flush(){ if(operationPromise)await operationPromise; await flushEdits() }
-async function flushEdits(){
-  if(timer)window.clearTimeout(timer);timer=undefined
-  try{await Promise.all([...thumbnailJobs.values()]);if(train.value){history.record(train.value);historyTick.value++}await queue.flush();emit('status','saved')}
-  catch(cause){emit('status','failed');emit('error',message(cause));throw cause}
-}
-async function immediate(action:()=>void){if(train.value)history.record(train.value);action();await flush()}
+onBeforeUnmount(()=>{alive=false;window.removeEventListener('keydown',editorShortcut);Object.values(thumbnails.value).forEach(url=>URL.revokeObjectURL(url))})
+async function immediate(action:()=>void){session.record();action();await flush()}
 function perform(action:()=>void){if(importing.value)return;void immediate(action).catch(()=>{})}
 async function back(){try{await flush();for(const id of replacedAssetCandidates)await pruneReplacedModel(id);emit('back')}catch{/* keep the editor open */}}
 async function focusIssue(issue:ValidationIssue){
@@ -267,9 +281,9 @@ function addCarriage(){perform(()=>{if(!train.value)return;const number=train.va
 function duplicateCarriage(){perform(()=>{if(!train.value||!carriage.value)return;const copy=JSON.parse(JSON.stringify(carriage.value)) as CarriageDefinition;copy.id=crypto.randomUUID();copy.name+=` ${t('copySuffix')}`;copy.exportId=uniqueId(`${copy.exportId}_copy`);for(const layer of [...copy.bodyModels,...copy.bogie1Models,...copy.bogie2Models])layer.id=crypto.randomUUID();train.value.carriages.push(copy);selectedCarriageId.value=copy.id;void loadAssets()})}
 function removeCarriage(){perform(()=>{if(!train.value||!carriage.value||train.value.carriages.length===1)return;const id=carriage.value.id;train.value.carriages=train.value.carriages.filter(item=>item.id!==id);train.value.previewConsist=train.value.previewConsist.filter(item=>item.carriageId!==id);selectedCarriageId.value=train.value.carriages[0]!.id})}
 function moveCarriage(direction:-1|1){perform(()=>{if(!train.value||!carriage.value)return;const index=train.value.carriages.indexOf(carriage.value);const next=index+direction;if(next<0||next>=train.value.carriages.length)return;[train.value.carriages[index],train.value.carriages[next]]=[train.value.carriages[next]!,train.value.carriages[index]!]})}
-function selectLayer(layer:ModelLayer){selectedLayerId.value=layer.id;selectedPartId.value='';selectedInstanceKey.value='';tab.value='models'}
-function selectPart(partId:string,layerId=selectedLayerId.value,carriageId=selectedCarriageId.value,instanceKey=''){selectedCarriageId.value=carriageId;selectedLayerId.value=layerId;selectedPartId.value=partId;selectedInstanceKey.value=instanceKey}
-function clearSelection(){selectedLayerId.value='';selectedPartId.value='';selectedInstanceKey.value=''}
+function selectLayer(layer:ModelLayer){selectModel(layer.id);tab.value='models'}
+function selectPart(partId:string,layerId=selectedLayerId.value,carriageId=selectedCarriageId.value,instanceKey=''){selectedCarriageId.value=carriageId;selectModel(layerId,partId,instanceKey)}
+function clearSelection(){selectModel('')}
 function selectTree(layerId:string,partId?:string){const layer=layers.value.find(item=>item.id===layerId);if(!layer)return;if(partId)selectPart(partId,layerId);else selectLayer(layer)}
 function setTreeVisibility(targets: VisibilityTarget[], visible: boolean) {
   perform(() => setModelVisibility(layers.value, targets, visible))
@@ -278,24 +292,25 @@ function toggleVisibility(layerId: string) {
   const layer = layers.value.find(item => item.id === layerId)
   if (layer) setTreeVisibility([{ layerId }], !layer.visible)
 }
-async function travelHistory(direction:'undo'|'redo'){
-  if(!train.value||importing.value)return
-  if(timer)window.clearTimeout(timer);timer=undefined
-  try{await Promise.all([...thumbnailJobs.values()]);await queue.flush();const restored=history[direction](train.value);historyTick.value++;if(!restored)return
-    restored.revision=train.value.revision;for(const car of restored.carriages){const previous=train.value.carriages.find(item=>item.id===car.id);car.thumbnailHash=hasModels(car)?previous?.thumbnailHash:undefined;car.thumbnailModelSignature=hasModels(car)?previous?.thumbnailModelSignature:undefined;if(!hasModels(car)&&thumbnails.value[car.id]){URL.revokeObjectURL(thumbnails.value[car.id]!);delete thumbnails.value[car.id]}}
-    hydrating=true;train.value=restored;hydrating=false;if(!restored.carriages.some(car=>car.id===selectedCarriageId.value))selectedCarriageId.value=restored.carriages[0]?.id||''
-    if(!layers.value.some(layer=>layer.id===selectedLayerId.value))selectedLayerId.value=''
-    queue.markDirty();emit('status','saving');await loadAssets();await queue.flush();emit('status','saved')
-  }catch(cause){emit('error',message(cause));emit('status','failed')}
+function restoreThumbnails(restored: TrainDefinition, current: TrainDefinition) {
+  for (const car of restored.carriages) {
+    const previous = current.carriages.find(item => item.id === car.id)
+    const hasModel = hasModels(car)
+    car.thumbnailHash = hasModel ? previous?.thumbnailHash : undefined
+    car.thumbnailModelSignature = hasModel ? previous?.thumbnailModelSignature : undefined
+    const thumbnail = thumbnails.value[car.id]
+    if (!hasModel && thumbnail) {
+      URL.revokeObjectURL(thumbnail)
+      delete thumbnails.value[car.id]
+    }
+  }
 }
 function editorShortcut(event:KeyboardEvent){
   if(importing.value||loading.value)return
-  const input=event.target instanceof HTMLElement&&!!event.target.closest('input,textarea,select,[contenteditable=true]')
-  if(input)return
-  const key=event.key.toLowerCase()
-  if((event.ctrlKey||event.metaKey)&&(key==='z'||key==='y')){event.preventDefault();void travelHistory(key==='y'||event.shiftKey?'redo':'undo');return}
-  if(event.ctrlKey||event.metaKey||event.altKey)return
-  if(key==='f')viewport.value?.fitView()
+  const target=event.target instanceof HTMLElement ? event.target : undefined
+  const input=target?.closest('input,textarea,select,[contenteditable=true]')
+  if(input||event.ctrlKey||event.metaKey||event.altKey)return
+  if(event.key.toLowerCase()==='f')viewport.value?.fitView()
 }
 function updateTags(event:Event){if(train.value)train.value.tags=(event.target as HTMLInputElement).value.split(',').map(value=>value.trim()).filter(Boolean)}
 function setPartOverride(enabled: boolean) {
@@ -323,13 +338,9 @@ function addModel(slot:'body'|'bogie1'|'bogie2',replace?:ModelLayer){
   operationPromise=addModelImpl(slot,replace).finally(()=>{operationPromise=undefined});return operationPromise
 }
 async function openAssetPicker(value:NonNullable<typeof picker.value>){
-  const request = ++catalogRequest
-  assetQuery.value='';picker.value=value;catalogLoading.value=true
-  try {
-    if(value.kind==='model') { const models=await listModelAssets(props.projectPath);if(request===catalogRequest)catalog.value.models=models }
-    else { const assets=await listAssets(props.projectPath);if(request===catalogRequest)catalog.value=assets }
-  } catch(cause) { if(request===catalogRequest)emit('error',message(cause)) }
-  finally { if(request===catalogRequest)catalogLoading.value=false }
+  assetQuery.value='';picker.value=value
+  try { await loadAssetChoices(value.kind) }
+  catch(cause) { if(picker.value)emit('error',message(cause)) }
 }
 function applyAddedModel(slot:'body'|'bogie1'|'bogie2',asset:AssetDefinition,replace?:ModelLayer){
   const group=slotGroups.value.find(item=>item.key===slot)!.layers;const added=group.at(-1)!
@@ -351,47 +362,38 @@ async function useAsset(id:string){
     if(target.kind==='model'){
       const asset=await getModelAsset(id);await flushEdits()
       const updated=await attachModelAsset(props.projectPath,train.value.id,carriage.value!.id,target.slot,id,train.value.revision)
-      hydrating=true;train.value=updated;assets.value[id]=asset;hydrating=false
+      session.applyDocument(updated);assets.value[id]=asset
       applyAddedModel(target.slot,asset,target.replace);await flushEdits();queueReplacedModel(target.replace?.assetId,id);emit('changed',{...props.entry,updatedAt:Date.now()})
     }else{setTextureHash(target.materialId,target.channel,id);await flushEdits()}
   }catch(cause){emit('error',message(cause));emit('status','failed')}
-  finally{importing.value=false;hydrating=false}
+  finally{importing.value=false}
 }
 async function addModelImpl(slot:'body'|'bogie1'|'bogie2',replace?:ModelLayer){
   if(!train.value||!carriage.value||importing.value)return
   importing.value=true
   try{
-    const path=await chooseModelFile();if(!path)return
+    const source=await chooseModelImport();if(!source)return
     await flushEdits();const trainId=train.value.id;const carriageId=carriage.value.id
-    const overrides:Record<string,string>={};let analysis=await analyzeModelImport(path,overrides)
-    while(analysis.missingDependencies.length){for(const missing of analysis.missingDependencies){const name=missing.split(/[\\/]/).pop()||missing;const resolved=await chooseModelDependency(name);if(!resolved)throw new Error(`${t('missingDependencies')}: ${name}`);overrides[name]=resolved}analysis=await analyzeModelImport(path,overrides)}
-    const result=await importModel(trainId,carriageId,slot,path,overrides,train.value.revision)
-    hydrating=true;train.value=result.train;assets.value[result.asset.id]=result.asset;hydrating=false
+    const result=await importModel(trainId,carriageId,slot,source.path,source.overrides,train.value.revision)
+    session.applyDocument(result.train);assets.value[result.asset.id]=result.asset
     applyAddedModel(slot,result.asset,replace);await loadAssets();await flushEdits();queueReplacedModel(replace?.assetId,result.asset.id);emit('changed',{...props.entry,updatedAt:Date.now()})
-  }catch(cause){emit('error',message(cause));emit('status','failed')}finally{importing.value=false;hydrating=false}
+  }catch(cause){emit('error',message(cause));emit('status','failed')}finally{importing.value=false}
 }
 function replaceTexture(materialId:string,channel?:TextureChannel){operationPromise=replaceTextureImpl(materialId,channel).finally(()=>{operationPromise=undefined});return operationPromise}
 async function replaceTextureImpl(materialId:string,channel?:TextureChannel){
-  if(!selectedLayer.value||importing.value)return
+  const layer=selectedLayer.value
+  if(!layer||importing.value)return
   importing.value=true
-  try{const path=await chooseTextureFile();if(!path)return;await flushEdits();const hash=await importTextureFile(path);setTextureHash(materialId,channel,hash);await flushEdits()}
+  try{const hash=await chooseTextureImport(flushEdits);if(!hash)return;setMaterialTexture(layer,materialId,hash,channel);await flushEdits()}
   catch(cause){emit('error',message(cause))}finally{importing.value=false}
 }
 function setTextureHash(materialId:string,channel:TextureChannel|undefined,hash:string){
   const layer=selectedLayer.value;if(!layer)return
-  let binding=layer.materialBindings.find(item=>item.materialId===materialId);if(!binding){binding={materialId};layer.materialBindings.push(binding)}
-  if(channel){binding.properties ||= {};binding.properties.maps ||= {};binding.properties.maps[channel]=hash;if(channel==='metalness'||channel==='roughness')binding.properties[channel]=1;if(channel==='emissive')binding.properties.emissive=[1,1,1]}
-  else binding.textureAssetId=hash
+  setMaterialTexture(layer,materialId,hash,channel)
 }
 function editMaterial(materialId:string,properties:MaterialProperties,commit=true){
   const layer=selectedLayer.value
-  if(importing.value||!layer||!train.value)return
-  const gesture=`${layer.id}:${materialId}`
-  if(materialGesture!==gesture){history.record(train.value);historyTick.value++;materialGesture=gesture}
-  const binding=layer.materialBindings.find(item=>item.materialId===materialId)
-  if(binding)binding.properties=properties
-  else layer.materialBindings.push({materialId,properties})
-  if(commit){materialGesture=undefined;void flush().catch(()=>{})}
+  if(!importing.value&&layer)session.editMaterial(layer, materialId, properties, commit)
 }
 function resetTexture(materialId:string){perform(()=>{if(selectedLayer.value)selectedLayer.value.materialBindings=selectedLayer.value.materialBindings.filter(item=>item.materialId!==materialId)})}
 function setPartRenderStage(value: string) {
@@ -436,16 +438,20 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 </script>
 <template>
   <fieldset v-if="train" ref="editorRoot" class="train-editor" :disabled="importing || loading">
-    <header class="editor-toolbar">
-      <div class="tool-group history-tools"><button :disabled="!canUndo" :title="`${t('undo')} (Ctrl+Z)`" @click="travelHistory('undo')"><Undo2 :size="17" /><span>{{ t('undo') }}</span></button><button :disabled="!canRedo" :title="`${t('redo')} (Ctrl+Shift+Z)`" @click="travelHistory('redo')"><Redo2 :size="17" /><span>{{ t('redo') }}</span></button></div>
+    <EditorWorkspace ref="workspace" layout="vehicle" :show-viewport-tools="showConsist" :style="{'--scene-panel-height': `${scenePanelHeight}px`}">
+      <template #toolbar>
+        <header class="editor-toolbar">
+          <div class="tool-group history-tools"><button :disabled="!canUndo" :title="`${t('undo')} (Ctrl+Z)`" @click="travelHistory('undo')"><Undo2 :size="17" /><span>{{ t('undo') }}</span></button><button :disabled="!canRedo" :title="`${t('redo')} (Ctrl+Shift+Z)`" @click="travelHistory('redo')"><Redo2 :size="17" /><span>{{ t('redo') }}</span></button></div>
 
-      <div class="tool-group view-tools"><label class="camera-picker"><Box :size="17" /><select v-model="cameraView" :aria-label="t('perspective')"><option v-for="view in (['perspective','front','back','left','right','top'] as const)" :key="view" :value="view">{{ t(view==='back'?'viewBack':view) }}</option></select></label><button :class="{active:showGrid}" @click="showGrid=!showGrid"><Grid3X3 :size="17" /><span>{{ t('grid') }}</span></button><button :class="{active:showRails}" :aria-pressed="showRails" @click="showRails=!showRails"><TrainTrack :size="17" /><span>{{ t('showRails') }}</span></button><button :class="{active:wireframe}" @click="wireframe=!wireframe"><BoxSelect :size="17" /><span>{{ t('wireframe') }}</span></button><button @click="viewport?.fitView()"><Maximize :size="17" /><span>{{ t('fitView') }}</span></button></div>
-      <ViewportModeControls v-model:mode="renderMode" v-model:settings="viewportSettings[renderMode]" v-model:show-grid="showGrid" v-model:wireframe="wireframe" />
-      <div class="tool-spacer" /><button class="editor-export" @click="emit('export')"><Upload :size="18" />{{ t('exportPack') }}</button>
-    </header>
-    <div v-if="resourcesLoading" class="editor-load-strip"><LoadingProgress :label="t('loadingAssets')" :current="resourceDone" :total="resourceTotal" /></div>
-    <div class="editor-body">
-      <aside class="carriage-panel">
+          <div class="tool-group view-tools"><label class="camera-picker"><Box :size="17" /><select v-model="cameraView" :aria-label="t('perspective')"><option v-for="view in (['perspective','front','back','left','right','top'] as const)" :key="view" :value="view">{{ t(view==='back'?'viewBack':view) }}</option></select></label><button :class="{active:showGrid}" @click="showGrid=!showGrid"><Grid3X3 :size="17" /><span>{{ t('grid') }}</span></button><button :class="{active:showRails}" :aria-pressed="showRails" @click="showRails=!showRails"><TrainTrack :size="17" /><span>{{ t('showRails') }}</span></button><button :class="{active:wireframe}" @click="wireframe=!wireframe"><BoxSelect :size="17" /><span>{{ t('wireframe') }}</span></button><button @click="viewport?.fitView()"><Maximize :size="17" /><span>{{ t('fitView') }}</span></button></div>
+          <ViewportModeControls v-model:mode="renderMode" v-model:settings="viewportSettings[renderMode]" v-model:show-grid="showGrid" v-model:wireframe="wireframe" />
+          <div class="tool-spacer" /><button class="editor-export" @click="emit('export')"><Upload :size="18" />{{ t('exportPack') }}</button>
+        </header>
+      </template>
+      <template #before-body>
+        <div v-if="resourcesLoading" class="editor-load-strip"><LoadingProgress :label="t('loadingAssets')" :current="resourceDone" :total="resourceTotal" /></div>
+      </template>
+      <template #sidebar>
         <div class="train-identity"><div class="train-thumbnail"><img :src="thumbnails[selectedCarriageId] || '/images/train-placeholder.svg'" alt="" /></div><div><strong>{{ train.name }}</strong><span>{{ train.exportId }}</span></div></div>
         <label class="carriage-search"><Search :size="15" /><input v-model="carriageQuery" :placeholder="t('searchCarriages')" /></label>
         <div class="panel-heading"><strong>{{ t('carriages') }}</strong><button @click="addCarriage"><Plus :size="15" />{{ t('add') }}</button></div>
@@ -455,23 +461,27 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
           </button>
         </TransitionGroup>
         <div class="carriage-actions"><button :title="t('moveUp')" @click="moveCarriage(-1)"><ArrowUp :size="16" /></button><button :title="t('moveDown')" @click="moveCarriage(1)"><ArrowDown :size="16" /></button><button :title="t('duplicate')" @click="duplicateCarriage"><Copy :size="16" /><span>{{ t('duplicate') }}</span></button><button :title="t('delete')" :disabled="train.carriages.length===1" @click="removeCarriage"><Trash2 :size="16" /><span>{{ t('delete') }}</span></button></div>
-      </aside>
-
-      <main :class="['editor-center',{'with-consist':showConsist}]">
-        <section class="viewport-panel"><ModelViewport v-if="mountViewport && !assetsLoading" ref="viewport" :assets="viewportAssets" :guides="viewportGuides" :selected-part-ids="selectedPartIds" :door-offsets="editorMode === 'animation' ? doorOffsets : undefined" :selected-layer="selectedLayerId" :selected-instance-key="selectedInstanceKey" :render-mode="renderMode" :settings="viewportSettings[renderMode]" :camera-view="cameraView" :show-rails="showRails" :preview-rail="previewRail" :built-in-rail-id="isBuiltInRailId(railModelId) ? railModelId : ''" :show-grid="showGrid" :wireframe="wireframe" :vehicle-lights-on="vehicleLightsOn" :thumbnail-carriage-id="editorMode === 'model' && viewMode==='single' && !simulateRules && !importing && !picker ? selectedCarriageId : undefined" :thumbnail-model-signature="thumbnailModelSignature" :thumbnail-saved-signature="carriage?.thumbnailHash ? carriage.thumbnailModelSignature : undefined" @select="selection=>selectPart(selection.partId,selection.layerId,selection.carriageId,selection.instanceKey)" @clear-selection="clearSelection" @error="emit('error',$event)" @thumbnail="onThumbnail" @progress="(done,total)=>{if(done===0)viewportReady=false;previewDone=done;previewTotal=total}" @ready="viewportReady=true" /><div v-if="assetsLoading || !viewportReady" class="viewport-loading"><LoadingProgress :label="assetsLoading?t('loadingAssets'):t('loadingPreview')" :current="assetsLoading?resourceDone:previewDone" :total="assetsLoading?resourceTotal:previewTotal" /></div><div v-if="renderMode==='minecraft'" :class="['environment-caption',{'with-warning':selectedAsset?.warnings.length}]" :title="t('minecraftPreviewHint')">{{ t('minecraftScale') }}</div><select v-model="editorMode" class="editor-mode" :aria-label="t('editorMode')"><option value="model">{{ t('modelMode') }}</option><option value="animation">{{ t('animationMode') }}</option></select><div v-if="selectedAsset?.warnings.length" class="model-warning"><AlertTriangle :size="15" />{{ selectedAsset.warnings.join(' ') }}</div></section>
-        <section v-if="showConsist" class="consist-panel"><div class="consist-heading"><select v-model="viewMode" :aria-label="t('previewConsist')"><option value="single">{{ t('singleCarriage') }}</option><option value="consist">{{ t('previewConsist') }}</option></select><button :class="{active:simulateRules}" @click="simulateRules=!simulateRules">{{ t('simulateRules') }}</button><button @click="addInstance"><Plus :size="13" />{{ t('addSelectedCarriage') }}</button><span class="tool-spacer" /><button :disabled="!train.previewConsist[selectedInstance]" :title="t('reverseCarriage')" @click="reverseInstance"><RotateCw :size="14" /></button><button :disabled="selectedInstance===0" :title="t('moveUp')" @click="moveInstance(selectedInstance,selectedInstance-1)"><ArrowLeft :size="14" /></button><button :disabled="selectedInstance>=train.previewConsist.length-1" :title="t('moveDown')" @click="moveInstance(selectedInstance,selectedInstance+1)"><ChevronRight :size="14" /></button><button :disabled="!train.previewConsist.length" :title="t('delete')" @click="removeInstance"><Trash2 :size="14" /></button></div><TransitionGroup name="consist-order" tag="div" class="consist-items"><button v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" draggable="true" :class="{active:selectedInstance===index}" @dragstart="dragIndex=index" @dragover.prevent @drop.prevent="dropInstance(index)" @click="selectedInstance=index;selectedCarriageId=instance.carriageId"><span>{{ index+1 }}</span>{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}<span>{{ instance.reversed ? '←' : '→' }}</span></button><small v-if="!train.previewConsist.length" key="empty">{{ t('emptyConsist') }}</small></TransitionGroup></section>
-        <section class="hierarchy-panel">
+      </template>
+      <template #viewport>
+        <ModelViewport v-if="mountViewport && !assetsLoading" ref="viewport" :assets="viewportAssets" :guides="viewportGuides" :selected-part-ids="selectedPartIds" :door-offsets="editorMode === 'animation' ? doorOffsets : undefined" :selected-layer="selectedLayerId" :selected-instance-key="selectedInstanceKey" :render-mode="renderMode" :settings="viewportSettings[renderMode]" :camera-view="cameraView" :show-rails="showRails" :preview-rail="previewRail" :built-in-rail-id="isBuiltInRailId(railModelId) ? railModelId : ''" :show-grid="showGrid" :wireframe="wireframe" :vehicle-lights-on="vehicleLightsOn" :thumbnail-carriage-id="editorMode === 'model' && viewMode==='single' && !simulateRules && !importing && !picker ? selectedCarriageId : undefined" :thumbnail-model-signature="thumbnailModelSignature" :thumbnail-saved-signature="carriage?.thumbnailHash ? carriage.thumbnailModelSignature : undefined" @select="selection=>selectPart(selection.partId,selection.layerId,selection.carriageId,selection.instanceKey)" @clear-selection="clearSelection" @error="emit('error',$event)" @thumbnail="onThumbnail" @progress="(done,total)=>{if(done===0)viewportReady=false;previewDone=done;previewTotal=total}" @ready="viewportReady=true" /><div v-if="assetsLoading || !viewportReady" class="viewport-loading"><LoadingProgress :label="assetsLoading?t('loadingAssets'):t('loadingPreview')" :current="assetsLoading?resourceDone:previewDone" :total="assetsLoading?resourceTotal:previewTotal" /></div><div v-if="renderMode==='minecraft'" :class="['environment-caption',{'with-warning':selectedAsset?.warnings.length}]" :title="t('minecraftPreviewHint')">{{ t('minecraftScale') }}</div><select v-model="editorMode" class="editor-mode" :aria-label="t('editorMode')"><option value="model">{{ t('modelMode') }}</option><option value="animation">{{ t('animationMode') }}</option></select><div v-if="selectedAsset?.warnings.length" class="model-warning"><AlertTriangle :size="15" />{{ selectedAsset.warnings.join(' ') }}</div>
+      </template>
+      <template #viewport-tools>
+        <section class="consist-panel"><div class="consist-heading"><select v-model="viewMode" :aria-label="t('previewConsist')"><option value="single">{{ t('singleCarriage') }}</option><option value="consist">{{ t('previewConsist') }}</option></select><button :class="{active:simulateRules}" @click="simulateRules=!simulateRules">{{ t('simulateRules') }}</button><button @click="addInstance"><Plus :size="13" />{{ t('addSelectedCarriage') }}</button><span class="tool-spacer" /><button :disabled="!train.previewConsist[selectedInstance]" :title="t('reverseCarriage')" @click="reverseInstance"><RotateCw :size="14" /></button><button :disabled="selectedInstance===0" :title="t('moveUp')" @click="moveInstance(selectedInstance,selectedInstance-1)"><ArrowLeft :size="14" /></button><button :disabled="selectedInstance>=train.previewConsist.length-1" :title="t('moveDown')" @click="moveInstance(selectedInstance,selectedInstance+1)"><ChevronRight :size="14" /></button><button :disabled="!train.previewConsist.length" :title="t('delete')" @click="removeInstance"><Trash2 :size="14" /></button></div><TransitionGroup name="consist-order" tag="div" class="consist-items"><button v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" draggable="true" :class="{active:selectedInstance===index}" @dragstart="dragIndex=index" @dragover.prevent @drop.prevent="dropInstance(index)" @click="selectedInstance=index;selectedCarriageId=instance.carriageId"><span>{{ index+1 }}</span>{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}<span>{{ instance.reversed ? '←' : '→' }}</span></button><small v-if="!train.previewConsist.length" key="empty">{{ t('emptyConsist') }}</small></TransitionGroup></section>
+      </template>
+      <template #tree>
           <div class="hierarchy-tabs"><button :class="{active:showConsist}" @click="showConsist=!showConsist">{{ t('showConsist') }}</button><button :class="{active:treeTab==='model'}" @click="treeTab='model'">{{ t('modelTree') }}</button><button :class="{active:treeTab==='materials'}" @click="treeTab='materials'">{{ t('materials') }}</button></div>
           <label class="tree-search"><Search :size="14" /><input v-model="partQuery" :placeholder="t('searchParts')" /></label>
           <ModelHierarchy v-if="treeTab==='model'" :storage-key="`mtr-pack-studio:tree:${projectPath}:${entry.id}:${selectedCarriageId}`" :name="carriage?.name || ''" :layers="layers" :assets="assets" :query="partQuery" :selected-layer="selectedLayerId" :selected-part="selectedPartId" @select="selectTree" @visibility="setTreeVisibility" />
           <div v-else class="materials-list"><div v-if="!selectedAsset" class="tree-empty">{{ t('selectModelLayer') }}</div><template v-else><MaterialEditor v-for="material in selectedAsset.materials" :key="material.id" :material="material" :binding="selectedLayer?.materialBindings.find(item=>item.materialId===material.id)" @change="(properties,commit) => editMaterial(material.id,properties,commit)" @texture="replaceTexture(material.id,$event)" @pick="openAssetPicker({kind:'texture',materialId:material.id,channel:$event})" @reset="resetTexture(material.id)" /></template></div>
-        </section>
+      </template>
+      <template #status>
         <footer class="editor-status"><span>{{ layers.length }} {{ t('modelLayers') }}</span><i /> <span>{{ triangleCount.toLocaleString() }} {{ t('triangles') }}</span><i /><span>{{ t('unitsMetres') }}</span><i /><span>+Z {{ t('forward') }}</span><button class="status-back" @click="back"><ArrowLeft :size="13" />{{ t('trains') }}</button><span class="status-right"><Grid3X3 :size="13" />{{ t('gridSize') }}</span></footer>
-      </main>
-
-      <aside ref="inspector" class="inspector" :style="{'--scene-panel-height': `${scenePanelHeight}px`}">
+      </template>
+      <template #scene-settings>
         <section class="scene-panel" :aria-label="t('sceneSettings')"><header class="scene-panel-title">{{ t('sceneSettings') }}</header><div class="scene-panel-content"><SceneSettingsPanel v-model:mode="renderMode" v-model:settings="viewportSettings[renderMode]" v-model:show-grid="showGrid" v-model:wireframe="wireframe" v-model:show-rails="showRails" v-model:rail-model-id="railModelId" :rail-options="projectRails" /></div></section>
         <div class="inspector-splitter" role="separator" aria-orientation="horizontal" :aria-label="t('resizeScenePanel')" :aria-valuenow="scenePanelHeight" :aria-valuemin="120" :aria-valuemax="Math.max(120,(inspector?.clientHeight ?? 600)-140)" tabindex="0" @pointerdown="startSceneResize" @pointermove="moveSceneResize" @pointerup="stopSceneResize" @pointercancel="stopSceneResize" @keydown="sceneResizeKey"><span /></div>
+      </template>
+      <template #inspector>
         <div class="inspector-properties">
         <DoorPreviewPanel :active="editorMode === 'animation'" :carriage-id="selectedCarriageId" :target="selectedDoorTarget" :layers="layers" @offsets="doorOffsets = $event" />
         <nav v-show="editorMode === 'model'" class="inspector-tabs"><button v-for="item in (['general','models','placement','mtr3'] as Tab[])" :key="item" :class="{active:tab===item}" @click="tab=item">{{ t(item === 'mtr3' ? 'mtr3Short' : item === 'models' ? 'modelsShort' : item === 'placement' ? 'placementShort' : item) }}</button></nav>
@@ -493,8 +503,8 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
           <template v-else-if="tab==='mtr3'"><section class="inspector-section"><h2>{{ t('mtr3Compatibility') }}</h2><p class="inspector-hint">{{ t('mtr3Hint') }}</p><label>{{ t('baseTrainType') }}<input data-field="mtr3BaseTrainType" v-model="train.mtr3BaseTrainType" placeholder="sp1900" /></label><div class="compat-note"><AlertTriangle :size="17" /><span>{{ t('mtr3LengthHint') }}</span></div></section></template>
         </div>
         </div>
-      </aside>
-    </div>
+      </template>
+    </EditorWorkspace>
     <div v-if="importing" class="editor-busy-progress"><LoadingProgress :label="t('importingAssets')" /></div>
   </fieldset>
   <div v-else class="editor-loading"><button v-if="loadFailed" @click="load">{{ t('retry') }}</button><LoadingProgress v-else :label="t('loadingTrain')" /></div>
@@ -509,7 +519,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .asset-picker-scrim{position:fixed;z-index:1000;inset:0;display:grid;place-items:center;background:#0009}.asset-picker{width:min(440px,90vw);max-height:75vh;display:flex;flex-direction:column;padding:18px;border:1px solid #59636e;border-radius:8px;background:#252a30;color:#edf1f5;box-shadow:0 18px 48px #0008}.asset-picker header{display:flex;align-items:center;justify-content:space-between}.asset-picker h2{font-size:18px;margin:0 0 15px}.asset-picker button{cursor:pointer}.asset-picker header button{border:0;background:none;color:#b6c0cb}.asset-picker label{display:flex;align-items:center;gap:8px;border:1px solid #59636e;border-radius:5px;padding:8px}.asset-picker input{border:0;outline:0;background:none;color:inherit;flex:1}.asset-picker-items{overflow:auto;display:grid;gap:7px;margin-top:12px}.asset-picker-items button{display:flex;align-items:center;gap:12px;text-align:left;padding:10px;border:1px solid #46505a;border-radius:5px;background:#30363d;color:inherit}.asset-picker-items button:hover{border-color:#cedbe9}.asset-picker-items span{display:grid;gap:3px}.asset-picker-items small,.asset-picker-items p{color:#aeb9c5}
 .train-editor button,.train-editor input,.train-editor select,.train-editor textarea{font-family:inherit;box-sizing:border-box}
 .train-editor button{cursor:pointer;transition:background .12s,color .12s}.train-editor button:disabled{opacity:.32;cursor:default}
-.train-editor button:focus-visible,.train-editor input:focus-visible,.train-editor select:focus-visible,.train-editor textarea:focus-visible{outline:1px solid #b8bac3;outline-offset:1px}.train-editor:disabled .editor-body{opacity:.65}
+.train-editor button:focus-visible,.train-editor input:focus-visible,.train-editor select:focus-visible,.train-editor textarea:focus-visible{outline:1px solid #b8bac3;outline-offset:1px}.train-editor:disabled :deep(.editor-workspace__body){opacity:.65}
 .editor-toolbar{height:40px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--e-border);background:var(--e-surface)}
 .tool-group{display:flex;align-items:center;gap:2px;padding-right:10px;border-right:1px solid var(--e-border);flex:none}
 .tool-group button{height:28px;display:flex;align-items:center;gap:6px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:var(--e-muted);font-size:12px;white-space:nowrap}
@@ -517,8 +527,6 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .camera-picker{height:28px;display:flex;align-items:center;gap:6px;padding:0 6px;color:var(--e-muted)}
 .camera-picker select{min-width:0;max-width:116px;border:0;outline:0;background:var(--e-surface);color:var(--e-text);font-size:12px;padding:3px 2px}
 .editor-export{height:28px;display:flex;align-items:center;gap:7px;flex:none;padding:0 11px;border:1px solid #d8d9df;border-radius:4px;background:#e4e5e9;color:#202126;font-size:12px;font-weight:600;white-space:nowrap}.editor-export:hover{background:#f4f4f6}
-.editor-body{flex:1;display:grid;grid-template-columns:220px minmax(280px,1fr) 310px;min-height:0;padding-bottom:25px}
-.carriage-panel{display:flex;flex-direction:column;min-height:0;padding:0 8px 8px;border-right:1px solid var(--e-border);background:var(--e-surface)}
 .train-identity{height:64px;flex:none;display:flex;align-items:center;gap:9px;padding:10px 3px;border-bottom:1px solid var(--e-border);margin-bottom:12px}
 .train-thumbnail{width:54px;height:40px;flex:none;overflow:hidden;border-radius:4px;background:var(--e-raised)}.train-thumbnail img,.carriage-preview img{width:100%;height:100%;object-fit:contain}
 .train-identity>div:last-child{min-width:0;flex:1}.train-identity strong,.train-identity span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.train-identity strong{font-size:12px;font-weight:600;line-height:1.4}.train-identity span{margin-top:4px;color:var(--e-quiet);font-size:10px}
@@ -535,12 +543,10 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .carriage-copy{flex:1;min-width:0}.carriage-copy strong,.carriage-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.carriage-copy strong{font-size:12px;font-weight:500;line-height:1.5}.carriage-copy small{margin-top:4px;font-size:9px;color:var(--e-quiet)}.carriage-card.active .carriage-copy small{color:var(--e-muted)}.carriage-number{align-self:flex-start;margin-top:2px;color:var(--e-quiet);font-size:9px}
 .carriage-actions{display:grid;grid-template-columns:28px 28px 1fr 1fr;gap:3px;flex:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--e-border)}
 .carriage-actions button{height:29px;display:flex;align-items:center;justify-content:center;gap:4px;padding:0 3px;border:0;border-radius:4px;background:transparent;color:var(--e-muted);font-size:9px}.carriage-actions svg{width:14px;height:14px;flex:none}.carriage-actions button:hover:not(:disabled){background:var(--e-hover);color:var(--e-text)}
-.editor-center{min-width:0;min-height:0;display:grid;grid-template-rows:minmax(200px,1.86fr) minmax(155px,1fr);background:var(--e-bg)}.editor-center.with-consist{grid-template-rows:minmax(190px,1.86fr) 82px minmax(145px,1fr)}
-.viewport-panel{position:relative;min-width:0;min-height:0;border-bottom:1px solid var(--e-border)}
 .editor-mode{position:absolute;z-index:2;top:10px;left:12px;min-height:29px;padding:0 8px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-surface);color:var(--e-text);font:inherit;font-size:12px;cursor:pointer}.editor-mode:hover,.editor-mode:focus-visible{border-color:var(--e-muted)}
 .model-warning{position:absolute;left:12px;right:12px;bottom:10px;display:flex;align-items:flex-start;gap:7px;padding:7px 9px;border:1px solid #665a42;border-radius:4px;background:#302b23ef;color:#cfba91;font-size:10px;line-height:1.5}.model-warning svg,.inline-warning svg,.compat-note svg{flex:none;margin-top:1px}
 .environment-caption{position:absolute;right:12px;bottom:10px;padding:5px 8px;border-radius:3px;background:#1b1c1fcc;color:#d0d1d6;font-size:10px}.environment-caption.with-warning{bottom:65px}
-.hierarchy-panel{display:flex;flex-direction:column;min-height:0;background:var(--e-surface)}.hierarchy-tabs{height:35px;flex:none;display:flex;align-items:stretch;padding:0 10px;border-bottom:1px solid var(--e-border)}
+.hierarchy-tabs{height:35px;flex:none;display:flex;align-items:stretch;padding:0 10px;border-bottom:1px solid var(--e-border)}
 .hierarchy-tabs button{border:0;border-bottom:1px solid transparent;background:transparent;color:var(--e-quiet);padding:0 11px;font-size:12px}.hierarchy-tabs button.active{color:var(--e-text);border-bottom-color:#c2c4cb}.hierarchy-tabs button:hover{color:var(--e-text)}.hierarchy-tabs button:first-child{order:2;margin-left:auto;font-size:10px}.tree-search{height:28px;margin:8px 10px 6px}
 .materials-list{min-height:0;overflow:auto;padding:0 10px 8px}.material-row{display:flex;align-items:center;gap:9px;padding:8px 3px;border-bottom:1px solid var(--e-border);color:var(--e-text)}.material-row>span:nth-child(2){flex:1;min-width:0}.material-row strong,.material-row small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.material-row strong{font-size:12px;font-weight:500}.material-row small{font-size:10px;color:var(--e-quiet);margin-top:4px}.material-swatch{width:24px;height:24px;flex:none;border:1px solid var(--e-border);border-radius:3px}
 .material-row button,.layer-actions button{display:flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:27px;padding:0 7px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-raised);color:var(--e-muted);font-size:10px}.material-row button:hover,.layer-actions button:hover{background:var(--e-hover);color:var(--e-text)}.tree-empty{display:grid;place-items:center;min-height:90px;color:var(--e-quiet);font-size:12px}
@@ -548,22 +554,21 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .consist-heading button{height:25px;display:flex;align-items:center;gap:4px;padding:0 5px;border:0;border-radius:3px;background:transparent;color:var(--e-muted);font-size:10px;white-space:nowrap}.consist-heading button:hover,.consist-heading button.active{background:var(--e-hover);color:var(--e-text)}.consist-items{display:flex;align-items:center;gap:5px;overflow-x:auto;margin-top:5px}.consist-items button{display:flex;align-items:center;gap:8px;white-space:nowrap;padding:6px 8px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-raised);color:var(--e-muted);font-size:10px}.consist-items button.active{border-color:#777983;background:var(--e-selected);color:var(--e-text)}.consist-items button span,.consist-items small{color:var(--e-quiet)}
 @media(prefers-reduced-motion:reduce){.carriage-order-move,.consist-order-move,.carriage-order-enter-active,.carriage-order-leave-active,.consist-order-enter-active,.consist-order-leave-active{transition:none!important}}
 .editor-status{position:absolute;left:0;right:0;bottom:0;height:25px;display:flex;align-items:center;gap:9px;padding:0 12px;border-top:1px solid var(--e-border);background:var(--e-surface);color:var(--e-quiet);font-size:10px}.editor-status i{width:2px;height:2px;border-radius:50%;background:var(--e-quiet)}.status-back{display:flex;align-items:center;gap:5px;margin-left:auto;padding:2px 6px;border:0;border-radius:3px;background:transparent;color:var(--e-muted);font-size:10px}.status-back:hover{background:var(--e-hover)}.status-right{display:flex;align-items:center;gap:5px;margin-left:8px}
-.inspector{display:grid;grid-template-rows:minmax(120px,min(var(--scene-panel-height),calc(100% - 140px))) 8px minmax(132px,1fr);min-height:0;overflow:hidden;border-left:1px solid var(--e-border);background:var(--e-surface)}.scene-panel,.inspector-properties{display:flex;flex-direction:column;min-height:0;overflow:hidden}.scene-panel-title{height:38px;flex:none;display:flex;align-items:center;padding:0 13px;border-bottom:1px solid var(--e-border);color:var(--e-text);font-size:12px;font-weight:600}.scene-panel-content{min-height:0;overflow:auto}.inspector-splitter{display:grid;place-items:center;touch-action:none;cursor:row-resize;background:var(--e-bg);border-top:1px solid var(--e-border);border-bottom:1px solid var(--e-border)}.inspector-splitter:hover,.inspector-splitter:focus-visible{background:var(--e-hover);outline:none}.inspector-splitter span{width:34px;height:2px;border-radius:3px;background:var(--e-quiet)}.inspector-splitter:hover span,.inspector-splitter:focus-visible span{background:var(--e-text)}.inspector-tabs{height:38px;flex:none;display:grid;grid-template-columns:repeat(4,1fr);padding:0 6px;border-bottom:1px solid var(--e-border)}
+.scene-panel,.inspector-properties{display:flex;flex-direction:column;min-height:0;overflow:hidden}.scene-panel-title{height:38px;flex:none;display:flex;align-items:center;padding:0 13px;border-bottom:1px solid var(--e-border);color:var(--e-text);font-size:12px;font-weight:600}.scene-panel-content{min-height:0;overflow:auto}.inspector-splitter{display:grid;place-items:center;touch-action:none;cursor:row-resize;background:var(--e-bg);border-top:1px solid var(--e-border);border-bottom:1px solid var(--e-border)}.inspector-splitter:hover,.inspector-splitter:focus-visible{background:var(--e-hover);outline:none}.inspector-splitter span{width:34px;height:2px;border-radius:3px;background:var(--e-quiet)}.inspector-splitter:hover span,.inspector-splitter:focus-visible span{background:var(--e-text)}.inspector-tabs{height:38px;flex:none;display:grid;grid-template-columns:repeat(4,1fr);padding:0 6px;border-bottom:1px solid var(--e-border)}
 .inspector-tabs button{border:0;border-bottom:1px solid transparent;background:transparent;color:var(--e-quiet);font-size:12px}.inspector-tabs button.active{color:var(--e-text);border-bottom-color:#c2c4cb}.inspector-tabs button:hover{color:var(--e-text)}.inspector-content{min-height:0;overflow:auto;padding:0 13px 14px}
-.inspector-section,.model-card{padding:16px 0;margin:0;border:0;border-bottom:1px solid var(--e-border);background:none}.inspector-section:last-child,.model-card:last-child{border-bottom:0}.inspector h2{margin:0 0 14px;font:600 12px var(--studio-font,'Segoe UI Variable','Segoe UI',sans-serif);color:var(--e-text)}
-.inspector label{display:grid;grid-template-columns:95px minmax(0,1fr);align-items:center;gap:7px;margin:0 0 9px;color:var(--e-muted);font-size:12px;line-height:1.4}
-.inspector input,.inspector textarea,.inspector select{width:100%;min-width:0;min-height:32px;padding:6px 8px;border:1px solid var(--e-border);border-radius:4px;outline:0;background:var(--e-bg);color:var(--e-text);font-size:12px;line-height:1.4}.inspector input:hover,.inspector select:hover{border-color:#45464e}.inspector input[readonly]{color:var(--e-muted)}.inspector .color-field{grid-template-columns:95px 32px minmax(0,1fr)}.inspector input[type=color]{width:32px;height:28px;min-height:28px;padding:3px;cursor:pointer}.color-value{font-size:10px;color:var(--e-quiet);font-variant-numeric:tabular-nums}.inspector textarea{min-height:72px;resize:vertical}.inspector label:has(textarea){align-items:start}
+.inspector-section,.model-card{padding:16px 0;margin:0;border:0;border-bottom:1px solid var(--e-border);background:none}.inspector-section:last-child,.model-card:last-child{border-bottom:0}.inspector-properties h2{margin:0 0 14px;font:600 12px var(--studio-font,'Segoe UI Variable','Segoe UI',sans-serif);color:var(--e-text)}
+.inspector-properties label{display:grid;grid-template-columns:95px minmax(0,1fr);align-items:center;gap:7px;margin:0 0 9px;color:var(--e-muted);font-size:12px;line-height:1.4}
+.inspector-properties input,.inspector-properties textarea,.inspector-properties select{width:100%;min-width:0;min-height:32px;padding:6px 8px;border:1px solid var(--e-border);border-radius:4px;outline:0;background:var(--e-bg);color:var(--e-text);font-size:12px;line-height:1.4}.inspector-properties input:hover,.inspector-properties select:hover{border-color:#45464e}.inspector-properties input[readonly]{color:var(--e-muted)}.inspector-properties .color-field{grid-template-columns:95px 32px minmax(0,1fr)}.inspector-properties input[type=color]{width:32px;height:28px;min-height:28px;padding:3px;cursor:pointer}.color-value{font-size:10px;color:var(--e-quiet);font-variant-numeric:tabular-nums}.inspector-properties textarea{min-height:72px;resize:vertical}.inspector-properties label:has(textarea){align-items:start}
 .model-offset{min-inline-size:0;margin:14px 0;padding:0;border:0}
 .model-offset legend{padding:0;font-size:12px;color:var(--e-muted)}
 .model-offset .field-grid{grid-template-columns:repeat(3,minmax(0,1fr));margin:6px 0 0}
-.field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 12px;margin:14px 0}.inspector .field-grid label{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin:0;font-size:10px;color:var(--e-muted)}
+.field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 12px;margin:14px 0}.inspector-properties .field-grid label{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin:0;font-size:10px;color:var(--e-muted)}
 .model-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}.model-card-head h2{margin:0}.model-card-head button{display:flex;align-items:center;gap:5px;padding:4px 5px;border:0;border-radius:3px;background:transparent;color:var(--e-muted);font-size:10px}.model-card-head button:hover{background:var(--e-hover);color:var(--e-text)}
 .empty-slot{height:58px;display:flex;align-items:center;justify-content:center;gap:8px;border:1px dashed var(--e-border);border-radius:4px;color:var(--e-quiet);font-size:10px}.model-layer-card{padding:10px 0 0;margin-top:10px;border-top:1px solid var(--e-border)}.model-layer-card:first-of-type{margin-top:0}
 .layer-title{display:flex;align-items:center;gap:7px;margin-bottom:10px;color:var(--e-quiet)}.layer-title>button{display:grid;place-items:center;flex:none;width:24px;height:28px;padding:0;border:0;border-radius:3px;background:transparent;color:var(--e-muted)}.layer-title>button:hover{background:var(--e-hover)}.layer-title>span{flex:1;min-width:0}.layer-title input{height:28px;min-height:28px;padding:3px 5px;border-color:transparent;background:transparent;font-size:12px;font-weight:500}.layer-title input:hover,.layer-title input:focus{border-color:var(--e-border);background:var(--e-bg)}.layer-title small{display:block;padding-left:5px;margin-top:2px;font-size:9px;color:var(--e-quiet)}.model-layer-card.active .layer-title{color:var(--e-text)}.model-layer-card.active .layer-title>span{box-shadow:inset 2px 0 0 #a8aab3}
-.inspector .switch-row{min-height:34px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;border:0}.switch-row span{display:flex;align-items:center;gap:7px}.inspector .switch-row input[type=checkbox]{appearance:none;position:relative;flex:none;width:29px;min-height:16px;height:16px;padding:0;border:1px solid #4b4d55;border-radius:9px;background:#303138;cursor:pointer}.switch-row input[type=checkbox]:before{content:'';position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:#858791;transition:transform .12s}.inspector .switch-row input[type=checkbox]:checked{border-color:#c1c3cb;background:#bfc1ca}.switch-row input[type=checkbox]:checked:before{transform:translateX(13px);background:#303138}
-.inspector .model-file{margin-top:8px;font-size:10px}.layer-actions{display:flex;justify-content:space-between;gap:7px;padding:6px 0 10px}.binding-row{width:100%;min-height:33px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0;border:0;border-top:1px solid var(--e-border);background:none;color:var(--e-muted);font-size:10px;text-align:left}.binding-row:hover{color:var(--e-text)}.binding-row span:last-child{display:flex;align-items:center;gap:3px;color:var(--e-quiet)}
+.inspector-properties .switch-row{min-height:34px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;border:0}.switch-row span{display:flex;align-items:center;gap:7px}.inspector-properties .switch-row input[type=checkbox]{appearance:none;position:relative;flex:none;width:29px;min-height:16px;height:16px;padding:0;border:1px solid #4b4d55;border-radius:9px;background:#303138;cursor:pointer}.switch-row input[type=checkbox]:before{content:'';position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:#858791;transition:transform .12s}.inspector-properties .switch-row input[type=checkbox]:checked{border-color:#c1c3cb;background:#bfc1ca}.switch-row input[type=checkbox]:checked:before{transform:translateX(13px);background:#303138}
+.inspector-properties .model-file{margin-top:8px;font-size:10px}.layer-actions{display:flex;justify-content:space-between;gap:7px;padding:6px 0 10px}.binding-row{width:100%;min-height:33px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0;border:0;border-top:1px solid var(--e-border);background:none;color:var(--e-muted);font-size:10px;text-align:left}.binding-row:hover{color:var(--e-text)}.binding-row span:last-child{display:flex;align-items:center;gap:3px;color:var(--e-quiet)}
 .inline-warning,.compat-note{display:flex;align-items:flex-start;gap:7px;margin-top:8px;padding:8px;border-radius:3px;background:#302b23;color:#c7b48c;font-size:10px;line-height:1.5}.inspector-hint{margin:0 0 12px;color:var(--e-quiet);font-size:12px;line-height:1.6}.editor-loading{height:400px;display:grid;place-items:center;color:var(--studio-muted,#a4a5ad);font:12px var(--studio-font,'Segoe UI Variable','Segoe UI',sans-serif)}
-@media(min-width:1600px){.editor-body{grid-template-columns:220px minmax(280px,1fr) 320px}}
-@media(max-width:1180px){.editor-toolbar{gap:7px}.tool-group{padding-right:7px}.tool-group button span{display:none}.editor-body{grid-template-columns:210px minmax(260px,1fr) 300px}.carriage-actions button span{display:none}}
-@media(max-width:950px){.editor-body{grid-template-columns:190px minmax(250px,1fr) 280px}.editor-toolbar{padding:0 8px;gap:5px}.tool-group button{padding:0 5px}.camera-picker{max-width:112px}.camera-picker select{max-width:84px}.carriage-card{gap:7px;padding:7px 5px}.carriage-preview{width:64px}.inspector-content{padding:0 10px 12px}.inspector label{grid-template-columns:85px minmax(0,1fr)}.inspector .color-field{grid-template-columns:85px 32px minmax(0,1fr)}.consist-heading button{font-size:9px}.consist-heading select{max-width:108px}}
+@media(max-width:1180px){.editor-toolbar{gap:7px}.tool-group{padding-right:7px}.tool-group button span{display:none}.carriage-actions button span{display:none}}
+@media(max-width:950px){.editor-toolbar{padding:0 8px;gap:5px}.tool-group button{padding:0 5px}.camera-picker{max-width:112px}.camera-picker select{max-width:84px}.carriage-card{gap:7px;padding:7px 5px}.carriage-preview{width:64px}.inspector-content{padding:0 10px 12px}.inspector-properties label{grid-template-columns:85px minmax(0,1fr)}.inspector-properties .color-field{grid-template-columns:85px 32px minmax(0,1fr)}.consist-heading button{font-size:9px}.consist-heading select{max-width:108px}}
 </style>

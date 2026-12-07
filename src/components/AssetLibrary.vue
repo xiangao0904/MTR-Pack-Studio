@@ -4,7 +4,8 @@ import { Box, Image as ImageIcon, Plus, Search, Trash2, Upload } from '@lucide/v
 import ModelViewport, { type PreviewLayer } from './ModelViewport.vue'
 import LoadingProgress from './LoadingProgress.vue'
 import { t } from '../i18n'
-import { analyzeModelImport, chooseModelDependency, chooseModelFile, chooseTextureFile, deleteAsset, getImageAsset, getModelAsset, getTextureThumbnail, importModelAsset, importTextureFile, listAssets, renameAsset, storeAssetThumbnail, type AssetCatalog, type AssetDefinition } from '../lib/projects'
+import { deleteAsset, getImageAsset, getModelAsset, getTextureThumbnail, importModelAsset, listAssets, renameAsset, storeAssetThumbnail, type AssetCatalog, type AssetDefinition } from '../lib/projects'
+import { chooseModelImport, chooseTextureImport } from '../lib/asset-workflow'
 
 const props=defineProps<{projectPath:string}>()
 const emit=defineEmits<{error:[message:string]}>()
@@ -222,13 +223,11 @@ async function upload(){
   try{
     busy.value=true
     if(tab.value==='model'){
-      const path=await chooseModelFile();if(!path)return
-      const overrides:Record<string,string>={};let analysis=await analyzeModelImport(path,overrides)
-      while(analysis.missingDependencies.length){for(const missing of analysis.missingDependencies){const name=missing.split(/[\\/]/).pop()||missing;const located=await chooseModelDependency(name);if(!located)return;overrides[name]=located}analysis=await analyzeModelImport(path,overrides)}
-      const asset=await importModelAsset(path,overrides);await refresh();await select('model',asset.id)
+      const source=await chooseModelImport();if(!source)return
+      const asset=await importModelAsset(source.path,source.overrides);await refresh();await select('model',asset.id)
     }else{
-      const path=await chooseTextureFile();if(!path)return
-      const hash=await importTextureFile(path);await refresh();await select('texture',hash)
+      const hash=await chooseTextureImport();if(!hash)return
+      await refresh();await select('texture',hash)
     }
   }catch(cause){error(cause)}finally{busy.value=false}
 }

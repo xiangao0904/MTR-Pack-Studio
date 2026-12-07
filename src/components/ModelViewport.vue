@@ -12,14 +12,14 @@ import { minecraftAtmosphere } from '../lib/minecraft-sky'
 import { defaultViewportSettings, normalizeViewportSettings } from '../lib/viewport-settings'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { getModelPreview, getModelAsset, type RailDefinition, type MaterialBinding, type MaterialProperties, type RenderStage } from '../lib/projects'
+import { getModelPreview, getModelAsset, type RailDefinition, type MaterialBinding, type MaterialProperties, type ModelTransform, type RenderStage } from '../lib/projects'
 import { t } from '../i18n'
 import { needsThumbnail } from '../lib/thumbnail-refresh'
 import { PreviewModelCache } from '../lib/preview-model-cache'
 import type { DoorPreviewOffset } from '../lib/door-preview'
+import type { PreviewLayer } from '../lib/preview-layer'
+export type { PreviewLayer } from '../lib/preview-layer'
 
-export interface PreviewTransform { translation: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] }
-export interface PreviewLayer { transform?: PreviewTransform; partTransforms?: Record<string, PreviewTransform>; renderStage?: RenderStage; partRenderStages?: Record<string,RenderStage>; key: string; assetId: string; layerId: string; carriageId: string; visible: boolean; z: number; reversed: boolean; bogieOffset: number; flipV: boolean; legacyUvCorrection?: boolean; hiddenParts: string[]; bindings: MaterialBinding[] }
 export interface PreviewGuide { key: string; length: number; width: number; z: number; reversed: boolean }
 const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; selectedPartIds?: string[]; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string; doorOffsets?: DoorPreviewOffset[] }>(), { builtInRailId: '', showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
 const emit = defineEmits<{ select: [selection: { partId: string; layerId: string; carriageId: string; instanceKey?: string }]; clearSelection: []; error: [message: string]; thumbnail: [carriageId: string, signature: string, bytes: Uint8Array]; progress: [completed: number, total: number]; ready: [] }>()
@@ -469,7 +469,7 @@ function positionCamera(target: THREE.PerspectiveCamera, box: THREE.Box3, mode: 
   const center=box.getCenter(new THREE.Vector3()); const size=Math.max(2,box.getSize(new THREE.Vector3()).length())
   target.position.copy(center).add(mode === 'minecraft' ? new THREE.Vector3(size*.72,size*.1-1,size*.82) : new THREE.Vector3(size*.65,size*.4-1,size*.75)); target.near=Math.max(.01,size/1000); target.far=Math.max(100,size*20); target.lookAt(center); target.updateProjectionMatrix(); return center
 }
-function applyTransform(object: THREE.Object3D, transform?: PreviewTransform) {
+function applyTransform(object: THREE.Object3D, transform?: ModelTransform) {
   if (!transform) return
   object.position.fromArray(transform.translation)
   object.rotation.set(...transform.rotation, 'XYZ')

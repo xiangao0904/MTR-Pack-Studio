@@ -1,0 +1,54 @@
+import type { AssetDefinition, MaterialBinding, ModelLayer, ModelTransform, RenderStage } from './projects'
+
+export interface PreviewLayer {
+  key: string
+  assetId: string
+  layerId: string
+  carriageId: string
+  visible: boolean
+  z: number
+  reversed: boolean
+  bogieOffset: number
+  flipV: boolean
+  legacyUvCorrection?: boolean
+  hiddenParts: string[]
+  bindings: MaterialBinding[]
+  transform?: ModelTransform
+  partTransforms?: Record<string, ModelTransform>
+  renderStage?: RenderStage
+  partRenderStages?: Record<string, RenderStage>
+}
+
+interface LayerInstance {
+  key: string
+  carriageId: string
+  z?: number
+  reversed?: boolean
+  bogieOffset?: number
+  hiddenByPlacement?: string[]
+}
+
+export function toPreviewLayer(
+  layer: ModelLayer,
+  instance: LayerInstance,
+  asset?: Pick<AssetDefinition, 'legacyUvCorrection'>,
+): PreviewLayer {
+  return {
+    key: instance.key,
+    assetId: layer.assetId,
+    layerId: layer.id,
+    carriageId: instance.carriageId,
+    visible: layer.visible,
+    z: instance.z ?? 0,
+    reversed: instance.reversed ?? false,
+    bogieOffset: instance.bogieOffset ?? 0,
+    flipV: layer.flipTextureV,
+    legacyUvCorrection: asset?.legacyUvCorrection,
+    hiddenParts: [...(layer.hiddenParts ?? []), ...(instance.hiddenByPlacement ?? [])],
+    bindings: layer.materialBindings,
+    transform: layer.transform,
+    partTransforms: layer.partTransforms,
+    renderStage: layer.renderStage,
+    partRenderStages: layer.partRenderStages,
+  }
+}
