@@ -108,27 +108,6 @@ onBeforeUnmount(stop)
 
 <template>
   <section v-show="active" class="door-panel" :aria-label="t('animationMode')">
-    <div class="door-settings">
-      <header class="door-heading">
-        <h2>{{ t('objectAnimation') }}</h2>
-      </header>
-      <section v-if="target" :key="selectedKey" class="object-animation">
-        <p class="object-name">{{ target.name }}</p>
-        <label>{{ t('animationType') }}
-          <select :value="selectedDoor ? 'door' : 'none'" @change="updateAnimationType">
-            <option value="none">{{ t('animationNone') }}</option>
-            <option value="door">{{ t('animationDoor') }}</option>
-          </select>
-        </label>
-        <template v-if="selectedDoor">
-          <label>{{ t('doorSide') }}<select v-model="selectedDoor.side"><option value="left">{{ t('left') }}</option><option value="right">{{ t('right') }}</option></select></label>
-          <label>{{ t('preset') }}<select v-model="selectedDoor.preset"><option v-for="preset in doorPresets" :key="preset" :value="preset">{{ t(preset) }}</option></select></label>
-          <label v-if="selectedDoor.preset === 'plugFast' || selectedDoor.preset === 'plugSlow'">{{ t('doorOutward') }}<input type="number" step="0.01" min="0" :value="selectedDoor.outward" @change="updateDistance(selectedDoor, 'outward', $event)" /></label>
-          <label>{{ t('doorTravel') }}<input type="number" step="0.01" :value="selectedDoor.longitudinal" @change="updateDistance(selectedDoor, 'longitudinal', $event)" /></label>
-        </template>
-      </section>
-      <p v-else>{{ t('selectAnimationObject') }}</p>
-    </div>
     <div class="door-playback">
       <header class="door-heading">
         <h2>{{ t('doorPreview') }}</h2>
@@ -160,12 +139,33 @@ onBeforeUnmount(stop)
       </div>
       <p>{{ t('doorPreviewOnly') }}</p>
     </div>
+    <div class="door-settings">
+      <header class="door-heading">
+        <h2>{{ t('objectAnimation') }}</h2>
+      </header>
+      <section v-if="target" :key="selectedKey" class="object-animation">
+        <p class="object-name">{{ target.name }}</p>
+        <label>{{ t('animationType') }}
+          <select :value="selectedDoor ? 'door' : 'none'" @change="updateAnimationType">
+            <option value="none">{{ t('animationNone') }}</option>
+            <option value="door">{{ t('animationDoor') }}</option>
+          </select>
+        </label>
+        <template v-if="selectedDoor">
+          <label>{{ t('doorSide') }}<select v-model="selectedDoor.side"><option value="left">{{ t('left') }}</option><option value="right">{{ t('right') }}</option></select></label>
+          <label>{{ t('preset') }}<select v-model="selectedDoor.preset"><option v-for="preset in doorPresets" :key="preset" :value="preset">{{ t(preset) }}</option></select></label>
+          <label v-if="selectedDoor.preset === 'plugFast' || selectedDoor.preset === 'plugSlow'">{{ t('doorOutward') }}<input type="number" step="0.01" min="0" :value="selectedDoor.outward" @change="updateDistance(selectedDoor, 'outward', $event)" /></label>
+          <label>{{ t('doorTravel') }}<input type="number" step="0.01" :value="selectedDoor.longitudinal" @change="updateDistance(selectedDoor, 'longitudinal', $event)" /></label>
+        </template>
+      </section>
+      <p v-else>{{ t('selectAnimationObject') }}</p>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .door-panel{min-height:0;overflow:auto;color:var(--e-text);font-size:12px}
-.door-playback{padding:12px 13px 14px}
+.door-playback{padding:12px 13px 14px;border-bottom:1px solid var(--e-border)}
 .door-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .door-heading h2{margin:0;color:var(--e-text);font-size:12px;font-weight:600}
 .door-toolbar,.door-progress{display:grid;gap:8px;align-items:center}
@@ -177,7 +177,7 @@ onBeforeUnmount(stop)
 .door-panel button:hover{background:var(--e-hover)}
 .door-progress input[type=range]{min-height:24px;padding:0;border:0;background:transparent;accent-color:#b6bfd3}
 .door-panel button:focus-visible,.door-panel input:focus-visible,.door-panel select:focus-visible{outline:1px solid #b6bfd3;outline-offset:1px}
-.door-settings{padding:12px 13px;border-bottom:1px solid var(--e-border)}
+.door-settings{padding:12px 13px}
 .door-panel p{margin:9px 0 0;color:var(--e-muted);line-height:1.5}
 .object-animation{display:grid;gap:8px}
 .object-animation .object-name{color:var(--e-text);overflow-wrap:anywhere}
