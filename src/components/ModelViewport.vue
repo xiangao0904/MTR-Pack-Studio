@@ -16,11 +16,12 @@ import { getModelPreview, getModelAsset, type RailDefinition, type MaterialBindi
 import { t } from '../i18n'
 import { needsThumbnail } from '../lib/thumbnail-refresh'
 import { PreviewModelCache } from '../lib/preview-model-cache'
+import type { DoorPreviewOffset } from '../lib/door-preview'
 
 export interface PreviewTransform { translation: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] }
 export interface PreviewLayer { transform?: PreviewTransform; partTransforms?: Record<string, PreviewTransform>; renderStage?: RenderStage; partRenderStages?: Record<string,RenderStage>; key: string; assetId: string; layerId: string; carriageId: string; visible: boolean; z: number; reversed: boolean; bogieOffset: number; flipV: boolean; legacyUvCorrection?: boolean; hiddenParts: string[]; bindings: MaterialBinding[] }
 export interface PreviewGuide { key: string; length: number; width: number; z: number; reversed: boolean }
-const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; selectedPartIds?: string[]; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string }>(), { builtInRailId: '', showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
+const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; selectedPartIds?: string[]; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string; doorOffsets?: DoorPreviewOffset[] }>(), { builtInRailId: '', showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
 const emit = defineEmits<{ select: [selection: { partId: string; layerId: string; carriageId: string; instanceKey?: string }]; clearSelection: []; error: [message: string]; thumbnail: [carriageId: string, signature: string, bytes: Uint8Array]; progress: [completed: number, total: number]; ready: [] }>()
 const host = ref<HTMLDivElement>()
 const modeTransitionKey = ref(0)
@@ -298,7 +299,10 @@ async function rebuild() {
       const flipped = new Map<THREE.BufferGeometry, THREE.BufferGeometry>()
       model.traverse(object => {
         object.userData.instanceKey = asset.key; object.userData.layerId = asset.layerId; object.userData.carriageId = asset.carriageId
-        if (object.userData.partId) applyTransform(object, asset.partTransforms?.[object.userData.partId])
+        if (object.userData.partId) {
+          applyTransform(object, asset.partTransforms?.[object.userData.partId])
+          object.userData.assetId = asset.assetId
+        }
         if (asset.hiddenParts.includes(object.userData.partId)) object.visible = false
         if (object instanceof THREE.Mesh) {
           if (asset.flipV !== Boolean(asset.legacyUvCorrection)) {
@@ -343,6 +347,7 @@ async function rebuild() {
   if (disposed || version !== generation) { if (!cached) disposeCachedContent(group); return }
   if (!cached && complete) contentCache.set(signature,group)
   const previous = content
+  restoreDoorPositions()
   if (previous) previewRoot.remove(previous)
   content = group; previewRoot.add(content)
   activeContentSignature = complete ? signature : ''
@@ -355,6 +360,7 @@ async function rebuild() {
   applyMaterialOverrides()
   if(renderer)filterModelTextures(content,renderer.capabilities.getMaxAnisotropy(),props.settings?.pixelTextures)
   if(renderer) renderer.shadowMap.needsUpdate=true
+  applyDoorPreview(false)
   updateSelection()
   for (const [key, stale] of contentCache) {
     if (contentCache.size <= 4 && !parsedCache.overBudget) break
@@ -466,6 +472,35 @@ function applyTransform(object: THREE.Object3D, transform?: PreviewTransform) {
   object.position.fromArray(transform.translation)
   object.rotation.set(...transform.rotation, 'XYZ')
   object.scale.fromArray(transform.scale)
+}
+
+const doorPositions = new Map<THREE.Object3D, THREE.Vector3>()
+function restoreDoorPositions() {
+  for (const [object, position] of doorPositions) object.position.copy(position)
+  doorPositions.clear()
+}
+
+function applyDoorPreview(refreshSelection = true) {
+  const moved = doorPositions.size > 0
+  restoreDoorPositions()
+  const offsets = new Map<string, Map<string, DoorPreviewOffset>>()
+  for (const offset of props.doorOffsets || []) {
+    if (!offset.x && !offset.z) continue
+    let parts = offsets.get(offset.layerId)
+    if (!parts) offsets.set(offset.layerId, parts = new Map())
+    for (const id of offset.partIds) parts.set(id, offset)
+  }
+  if (offsets.size) content?.traverse(object => {
+    const offset = offsets.get(object.userData.layerId)?.get(object.userData.partId)
+    if (!offset || offset.assetId !== object.userData.assetId) return
+    doorPositions.set(object, object.position.clone())
+    object.position.x += offset.x
+    object.position.z += offset.z
+  })
+  if (refreshSelection && (moved || doorPositions.size)) {
+    if (renderer) renderer.shadowMap.needsUpdate = true
+    updateSelection()
+  }
 }
 function updateProjection() {
   if (!camera || !host.value) return
@@ -700,14 +735,9 @@ function findSelectedObjects(): THREE.Object3D[] {
 
 function updateSelection() {
   if (!scene) return
-  if (selection) {
-    scene.remove(selection)
-    disposeObject(selection)
-    selection = undefined
-  }
+  const bounds = new THREE.Box3()
   const selectedObjects = findSelectedObjects()
   if (selectedObjects.length) {
-    const bounds = new THREE.Box3()
     const meshBounds = new THREE.Box3()
     for (const selectedObject of selectedObjects) {
       selectedObject.updateWorldMatrix(true, true)
@@ -717,10 +747,18 @@ function updateSelection() {
         if (object.geometry.boundingBox) bounds.union(meshBounds.copy(object.geometry.boundingBox).applyMatrix4(object.matrixWorld))
       })
     }
-    if (!bounds.isEmpty()) {
-      selection = new THREE.Box3Helper(bounds, 0xe0e3e9)
-      scene.add(selection)
+  }
+  if (bounds.isEmpty()) {
+    if (selection) {
+      scene.remove(selection)
+      disposeObject(selection)
+      selection = undefined
     }
+  } else if (selection) {
+    selection.box.copy(bounds)
+  } else {
+    selection = new THREE.Box3Helper(bounds, 0xe0e3e9)
+    scene.add(selection)
   }
   requestRender()
 }
@@ -776,6 +814,7 @@ watch(()=>JSON.stringify(props.guides),()=>{rebuildGuides();void rebuildRails()}
 watch(()=>[props.showRails,JSON.stringify(props.previewRail),props.builtInRailId],()=>void rebuildRails())
 watch(()=>props.groundHeight,updateEnvironment)
 watch(()=>[props.selectedPartIds,props.selectedLayer,props.selectedInstanceKey],updateSelection)
+watch(()=>props.doorOffsets,()=>applyDoorPreview())
 watch(()=>props.cameraView,changeCamera)
 watch(()=>props.showGrid, value => {
   if (grid) grid.visible = value
