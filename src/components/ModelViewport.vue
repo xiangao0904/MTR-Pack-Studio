@@ -49,7 +49,8 @@ let perspectivePose: {position: THREE.Vector3; target: THREE.Vector3; zoom: numb
 let controls: OrbitControls | undefined
 let resize: ResizeObserver | undefined
 let frame: number | undefined
-let previousFrameTime: number | undefined
+let previousOrbitFrameTime: number | undefined
+let orbitSettling = false
 const orbitDamping = 0.05
 const previewRoot = new THREE.Group()
 let railSource: THREE.Group | undefined
@@ -73,6 +74,11 @@ function requestRender() {
   frame = requestAnimationFrame(renderFrame)
 }
 
+function onOrbitChange() {
+  orbitSettling = true
+  requestRender()
+}
+
 function renderFrame(now: number) {
   const activeCamera = camera
   if (disposed || !activeCamera) { frame = undefined; return }
@@ -84,27 +90,26 @@ function renderFrame(now: number) {
     environment.blendLighting(from, to, 1 - Math.pow(1 - progress, 3))
     if (progress === 1) lightingTween = undefined
   }
-  let settling = false
-  if (controls) {
+  // Scene-only redraws should not advance damping left over from an earlier drag.
+  if (controls && orbitSettling) {
     // Keep the damping duration consistent when the renderer misses frames.
-    const elapsed = previousFrameTime === undefined ? 1000 / 60 : Math.min(200, now - previousFrameTime)
+    const elapsed = previousOrbitFrameTime === undefined ? 1000 / 60 : Math.min(200, now - previousOrbitFrameTime)
     controls.dampingFactor = 1 - Math.pow(1 - orbitDamping, elapsed * 60 / 1000)
-    settling = controls.update()
+    orbitSettling = controls.update()
     controls.dampingFactor = orbitDamping
+    previousOrbitFrameTime = orbitSettling ? now : undefined
   }
   updateOrientation()
   updateAdaptiveWireframe()
   frame = undefined
   pipeline?.render()
-  const animating = settling || cameraTween || lightingTween
-  previousFrameTime = animating ? now : undefined
-  if (animating) requestRender()
+  if (orbitSettling || cameraTween || lightingTween) requestRender()
 }
 
 function stopRendering() {
   if (frame !== undefined) cancelAnimationFrame(frame)
   frame = undefined
-  previousFrameTime = undefined
+  previousOrbitFrameTime = undefined
 }
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -370,10 +375,7 @@ async function rebuild() {
     pipeline?.clearMaterials()
     disposeCachedContent(stale)
   }
-  if (!hasFramedContent && (props.assets.length || props.guides.length)) {
-    frameContent(false)
-    hasFramedContent = true
-  }
+  if (!hasFramedContent) hasFramedContent = frameContent(false, true)
   observeThumbnail()
   emit('ready')
 }
@@ -456,10 +458,10 @@ function rebuildGuides() {
   scene.add(guides)
   requestRender()
 }
-function contentBounds() {
+function contentBounds(includeHidden = false) {
   content?.updateWorldMatrix(true, true)
   const box = new THREE.Box3()
-  content?.traverse(object => { if (object instanceof THREE.Mesh && isVisible(object)) box.expandByObject(object) })
+  content?.traverse(object => { if (object instanceof THREE.Mesh && (includeHidden || isVisible(object))) box.expandByObject(object) })
   for (const guide of props.guides) { box.expandByPoint(new THREE.Vector3(-guide.width/2,0,guide.z-guide.length/2)); box.expandByPoint(new THREE.Vector3(guide.width/2,3,guide.z+guide.length/2)) }
   return box
 }
@@ -509,9 +511,12 @@ function updateProjection() {
   else { camera.left = -orthoHeight * aspect / 2; camera.right = orthoHeight * aspect / 2; camera.top = orthoHeight / 2; camera.bottom = -orthoHeight / 2 }
   camera.updateProjectionMatrix()
 }
-function frameContent(animate = true) {
-  if (!camera || !controls) return
-  const box = contentBounds(); if (box.isEmpty()) return
+function frameContent(animate = true, allowHiddenFallback = false) {
+  if (!camera || !controls) return false
+  let box = contentBounds()
+  // Establish a view for models saved with all parts hidden.
+  if (box.isEmpty() && allowHiddenFallback) box = contentBounds(true)
+  if (box.isEmpty()) return false
   const fromPosition = camera.position.clone(), fromTarget = controls.target.clone(), fromHeight = orthoHeight
   const center = box.getCenter(new THREE.Vector3()); const extent = box.getSize(new THREE.Vector3())
   const size = Math.max(2, extent.length()); camera.near = .01; camera.far = Math.max(1000, size * 20)
@@ -535,6 +540,7 @@ function frameContent(animate = true) {
     cameraTween = {start: performance.now(), fromPosition, toPosition, fromTarget, toTarget, fromHeight, toHeight}
   }
   requestRender()
+  return true
 }
 function changeCamera() {
   if (!renderer) return
@@ -547,7 +553,7 @@ function changeCamera() {
   pipeline?.setCamera(camera)
   controls = new OrbitControls(camera,renderer.domElement); controls.enableDamping = true
   controls.dampingFactor = orbitDamping
-  controls.addEventListener('change', requestRender)
+  controls.addEventListener('change', onOrbitChange)
   controls.enableRotate = camera instanceof THREE.PerspectiveCamera; controls.target.copy(oldTarget)
   if (camera instanceof THREE.PerspectiveCamera && perspectivePose) {
     camera.position.copy(perspectivePose.position); camera.zoom = perspectivePose.zoom
@@ -557,7 +563,9 @@ function changeCamera() {
   requestRender()
 }
 function disposeControls() {
-  controls?.removeEventListener('change', requestRender)
+  orbitSettling = false
+  previousOrbitFrameTime = undefined
+  controls?.removeEventListener('change', onOrbitChange)
   controls?.dispose()
 }
 function captureThumbnail(carriageId: string, signature: string) {
