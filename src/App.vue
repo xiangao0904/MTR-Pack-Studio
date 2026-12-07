@@ -27,6 +27,7 @@ const creating = ref(false)
 const projectName = ref('')
 const projectFile = ref('')
 const busy = ref(true)
+const saving = ref(false)
 const busyLabel = ref<MessageKey>('loadingProject')
 const notice = ref('')
 const menuFor = ref<string | null>(null)
@@ -61,7 +62,18 @@ onMounted(async () => {
 })
 async function refreshProjects() { try { projects.value = await loadRecentProjects() } catch (error) { showError(error) } }
 async function flushWorkspace() { if (workspace.value) await workspace.value.flush(); else await saveProject() }
-async function saveNow() { busyLabel.value='saving';busy.value=true;try { await flushWorkspace(); notice.value = t('projectSaved') } catch (error) { showError(error) } finally {busy.value=false} }
+async function saveNow() {
+  if (saving.value) return
+  saving.value = true
+  try {
+    await flushWorkspace()
+    notice.value = t('projectSaved')
+  } catch (error) {
+    showError(error)
+  } finally {
+    saving.value = false
+  }
+}
 function showError(error: unknown) { notice.value = error instanceof Error ? error.message : String(error) }
 const isDesktop = '__TAURI_INTERNALS__' in window
 async function windowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
@@ -144,7 +156,7 @@ function dateLabel(timestamp: number) {
     <header :class="['titlebar',{'workspace-titlebar':activeProject}]" @mousedown="dragTitlebar">
       <div class="brand-mark">M</div><div class="brand-copy"><div class="brand-name">MTR Pack Studio <span class="beta">{{ t('beta') }}</span></div><div class="brand-tagline">{{ t('productTagline') }}</div></div>
       <nav v-if="activeProject && !settingsOpen" class="editor-breadcrumbs"><button @click="returnHome">{{ t('home') }}</button><span>/</span><button @click="workspace?.overview()">{{ activeProject?.name }}</button><template v-if="editing"><span>/</span><strong>{{ editorContext.name }}</strong></template></nav><span v-if="activeProject && !settingsOpen" class="editor-save-wrap"><Transition name="studio-status"><span :key="editorContext.status" :class="['editor-save',editorContext.status]">{{ editorContext.status==='saving'?t('saving'):editorContext.status==='failed'?t('saveFailed'):t('saved') }}</span></Transition></span>
-      <div class="titlebar-actions"><button v-if="activeProject && !settingsOpen" class="utility-action" :title="t('saveProjectShortcut')" @click="saveNow"><Save :size="19" />{{ t('saveProject') }}</button><button ref="settingsButton" type="button" class="utility-action settings-toggle" :aria-pressed="settingsOpen" :title="t('settings')" @click="toggleSettings"><Settings2 :size="19" />{{ t('settings') }}</button><button class="utility-action" @click="notice = t('helpLater')"><HelpCircle :size="19" />{{ t('help') }}</button><span class="titlebar-divider" aria-hidden="true"></span><button class="window-control" :aria-label="t('minimize')" :title="t('minimize')" @click="windowAction('minimize')"><Minus :size="19" /></button><button class="window-control" :aria-label="t('maximize')" :title="t('maximize')" @click="windowAction('toggleMaximize')"><Square :size="16" /></button><button class="window-control close-control" :aria-label="t('close')" :title="t('close')" @click="windowAction('close')"><X :size="20" /></button></div>
+      <div class="titlebar-actions"><button v-if="activeProject && !settingsOpen" class="utility-action" :title="t('saveProjectShortcut')" :disabled="saving" @click="saveNow"><Save :size="19" />{{ t('saveProject') }}</button><button ref="settingsButton" type="button" class="utility-action settings-toggle" :aria-pressed="settingsOpen" :title="t('settings')" @click="toggleSettings"><Settings2 :size="19" />{{ t('settings') }}</button><button class="utility-action" @click="notice = t('helpLater')"><HelpCircle :size="19" />{{ t('help') }}</button><span class="titlebar-divider" aria-hidden="true"></span><button class="window-control" :aria-label="t('minimize')" :title="t('minimize')" @click="windowAction('minimize')"><Minus :size="19" /></button><button class="window-control" :aria-label="t('maximize')" :title="t('maximize')" @click="windowAction('toggleMaximize')"><Square :size="16" /></button><button class="window-control close-control" :aria-label="t('close')" :title="t('close')" @click="windowAction('close')"><X :size="20" /></button></div>
     </header>
     <div class="app-content">
     <div class="app-work-area" :inert="settingsOpen">
