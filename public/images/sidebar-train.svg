@@ -9,9 +9,9 @@
     <mask id="scene"><path d="M0 60h1191v1373H0z" fill="url(#fade)"/></mask>
   </defs>
   <g mask="url(#scene)" stroke-linejoin="round" stroke-linecap="round">
-    <!-- Two quiet rail heads ground the wheels without adding track texture. -->
-    <path d="m-30 963 1250 237m-1250-344 1250 245" stroke="#354047" stroke-width="15"/>
-    <path d="m-30 962 1250 237m-1250-345 1250 245" stroke="#424d55" stroke-width="4"/>
+    <!-- Both rail heads taper toward the carriage's vanishing point at (-1290, 748). -->
+    <path d="M-30 963 1220 1176v20L-30 973Z M-30 900 1220 1051v16L-30 908Z" fill="#354047"/>
+    <path d="M-30 963 1220 1176v5L-30 965.5Z M-30 900 1220 1051v4L-30 902Z" fill="#424d55"/>
 
     <!-- The far wheels meet the inner rail, partly hidden behind the apron. -->
     <g transform="translate(291 72.5) scale(.94 .88)">
