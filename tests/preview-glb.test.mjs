@@ -53,3 +53,16 @@ test('PBR edits preserve geometry and independent materials while setting data a
   assert.deepEqual(result.document.materials[1],before.document.materials[1])
   assert.deepEqual(decode(bindPreviewTextures(source,[],[])),before)
 })
+
+test('LabPBR dielectric preview uses linear F0 without mixing it into metalness', () => {
+  const source = buffer('./fixtures/preview-glb/studio-train.glb')
+  const { document } = decode(bindPreviewTextures(source, [], [
+    { materialId: 'material-0', properties: { metalness: 0.8, labReflectance: 166 } },
+  ]))
+  const material = document.materials[0]
+  const ior = material.extensions.KHR_materials_ior.ior
+  const [reflectance] = material.extensions.KHR_materials_specular.specularColorFactor
+  assert.equal(material.pbrMetallicRoughness.metallicFactor, 0)
+  assert.ok(Math.abs(reflectance * ((ior - 1) / (ior + 1)) ** 2 - 166 / 255) < 1e-8)
+  assert.ok(document.extensionsUsed.includes('KHR_materials_specular'))
+})

@@ -139,14 +139,31 @@ fn pbr_import_bindings_and_images_survive_reopen_and_glb_conversion() {
     assert_eq!(asset_preview(&mut reopened,&imported.asset,&[]).unwrap(),original);
     let lab_spec=reopened.put_blob(&png([80,231,200,254]),"image/png").unwrap();
     let lab_normal=reopened.put_blob(&png([100,140,160,42]),"image/png").unwrap();
-    let mut train=restored;train.carriages[0].body_models[0].material_bindings[0].properties.maps=BTreeMap::from([(TextureChannel::LabNormal,lab_normal.clone()),(TextureChannel::LabSpecular,lab_spec.clone())]);
+    let mut train=restored;
+    let properties=&mut train.carriages[0].body_models[0].material_bindings[0].properties;
+    properties.lab_reflectance=Some(166);
+    properties.maps=BTreeMap::from([(TextureChannel::LabNormal,lab_normal.clone()),(TextureChannel::LabSpecular,lab_spec.clone())]);
     write_document(&mut reopened,0,&train).unwrap();reopened.commit().unwrap();drop(reopened);
     let mut reopened=Container::open(&path).unwrap();let restored=read_document::<TrainDefinition>(&mut reopened,0).unwrap();assert_eq!(restored,train);
     assert!(reopened.read_blob(&lab_spec).is_ok()&&reopened.read_blob(&lab_normal).is_ok());
     let preview=asset_preview(&mut reopened,&imported.asset,&restored.carriages[0].body_models[0].material_bindings).unwrap();let json=glb_json(&preview);let m=&json["materials"][0];
-    assert_eq!(m["extras"]["labPbr"],true);assert_eq!(m["normalTexture"]["scale"],1.0);
+    assert_eq!(m["extras"]["labNormal"],true);
+    assert_eq!(m["extras"]["labSpecular"],true);
+    assert_eq!(m["normalTexture"]["scale"],1.0);
     assert_eq!(m["pbrMetallicRoughness"]["metallicFactor"],1.0);assert_eq!(m["pbrMetallicRoughness"]["roughnessFactor"],1.0);
     assert!(m["extensions"]["KHR_materials_specular"]["specularColorTexture"]["index"].is_number());
+
+    let mut normal_only=restored.carriages[0].body_models[0].material_bindings.clone();
+    normal_only[0].properties.maps.remove(&TextureChannel::LabSpecular);
+    let json=glb_json(&asset_preview(&mut reopened,&imported.asset,&normal_only).unwrap());
+    let m=&json["materials"][0];
+    assert_eq!(m["extras"]["labNormal"],true);
+    assert!(m["extras"]["labSpecular"].is_null());
+    assert_eq!(m["pbrMetallicRoughness"]["metallicFactor"],0.0);
+    assert!((m["pbrMetallicRoughness"]["roughnessFactor"].as_f64().unwrap()-0.12).abs()<1e-6);
+    let ior=m["extensions"]["KHR_materials_ior"]["ior"].as_f64().unwrap();
+    let specular=m["extensions"]["KHR_materials_specular"]["specularColorFactor"][0].as_f64().unwrap();
+    assert!((specular*((ior-1.0)/(ior+1.0)).powi(2)-166.0/255.0).abs()<1e-6);
     drop(reopened);fs::remove_dir_all(root).unwrap();
 }
 

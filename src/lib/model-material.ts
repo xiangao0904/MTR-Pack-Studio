@@ -21,6 +21,7 @@ export function setMaterialTexture(layer: ModelLayer, materialId: string, hash: 
     // Standard PBR maps multiply the scalar factors in both preview and export.
     // Bind the map at full strength so even a default-zero metalness or emission is visible.
     if (channel === 'metalness' || channel === 'roughness') properties[channel] = 1
+    if (channel === 'metalness') delete properties.labReflectance
     if (channel === 'emissive') properties.emissive = [1, 1, 1]
     return { ...binding, properties }
   })

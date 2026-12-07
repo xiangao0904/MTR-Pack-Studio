@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount } from 'vue'
 import { t } from '../i18n'
+import { MAX_LAB_DIELECTRIC } from '../lib/lab-pbr'
 import type { MaterialBinding, MaterialProperties, ModelMaterial, TextureChannel } from '../lib/projects'
 
 const props = defineProps<{ material: ModelMaterial; binding?: MaterialBinding }>()
@@ -12,14 +13,25 @@ const effective = computed(() => {
 })
 const channels = ['labNormal','labSpecular','normal','metalness','roughness','emissive','occlusion'] as const
 const channelLabels = {labNormal:'labNormalMap',labSpecular:'labSpecularMap',normal:'normalMap',metalness:'metalnessMap',roughness:'roughnessMap',emissive:'emissiveMap',occlusion:'occlusionMap'} as const
-const pbrLocked = computed(() => channels.some(channel => !!(props.binding?.properties?.maps?.[channel] || props.material.properties?.maps?.[channel])))
-const value = (key: 'metalness'|'roughness'|'opacity'|'normalScale'|'alphaCutoff') => effective.value[key] ?? ({metalness:0,roughness:.8,opacity:props.material.color[3],normalScale:1,alphaCutoff:.1}[key])
-function change<K extends keyof MaterialProperties>(key: K, value: MaterialProperties[K], commit=true) { emit('change',{...props.binding?.properties,[key]:value},commit) }
-type NumericProperty='metalness'|'roughness'|'opacity'|'normalScale'|'alphaCutoff'
+const specularMapped = computed(() => !!(props.binding?.properties?.maps?.labSpecular || props.material.properties?.maps?.labSpecular))
+type NumericProperty = 'metalness' | 'roughness' | 'opacity' | 'alphaCutoff'
+function value(key: NumericProperty) {
+  const savedReflectance = effective.value.labReflectance
+  if (key === 'metalness' && savedReflectance != null) return Number(savedReflectance > MAX_LAB_DIELECTRIC)
+  return effective.value[key] ?? ({metalness:0,roughness:.8,opacity:props.material.color[3],alphaCutoff:.1}[key])
+}
+function locked(key: NumericProperty) {
+  return specularMapped.value && (key === 'metalness' || key === 'roughness')
+}
+function change<K extends keyof MaterialProperties>(key: K, value: MaterialProperties[K], commit=true) {
+  const properties = {...props.binding?.properties,[key]:value}
+  if (key === 'metalness') delete properties.labReflectance
+  emit('change',properties,commit)
+}
 let pendingFrame:number|undefined
 let pendingValue:{key:NumericProperty;value:number}|undefined
 function number(event: Event,key:NumericProperty,final=false) {
-  if(pbrLocked.value && key!=='opacity' && key!=='alphaCutoff')return
+  if(locked(key))return
   const value=Number((event.target as HTMLInputElement).value)
   if(!Number.isFinite(value))return
   if(final){if(pendingFrame!==undefined)cancelAnimationFrame(pendingFrame);pendingFrame=undefined;pendingValue=undefined;change(key,value);return}
@@ -28,8 +40,18 @@ function number(event: Event,key:NumericProperty,final=false) {
 }
 onBeforeUnmount(()=>{if(pendingFrame!==undefined)cancelAnimationFrame(pendingFrame)})
 function mapName(channel: TextureChannel) {return props.binding?.properties?.maps?.[channel] ? t('customTexture') : props.material.properties?.maps?.[channel]?.split(/[\\/]/).pop() || t('noTexture')}
-const emission = computed(() => '#' + (effective.value.emissive || [0,0,0]).map(v=>Math.round(Math.min(1,Math.max(0,v))*255).toString(16).padStart(2,'0')).join(''))
-function setEmission(event: Event) {const hex=(event.target as HTMLInputElement).value;change('emissive',[1,3,5].map(offset=>parseInt(hex.slice(offset,offset+2),16)/255) as [number,number,number])}
+const emission = computed(() => '#' + (effective.value.emissive || [0,0,0]).map(v => {
+  const srgb = v <= .0031308 ? 12.92 * v : 1.055 * v ** (1/2.4) - .055
+  return Math.round(srgb * 255).toString(16).padStart(2,'0')
+}).join(''))
+function setEmission(event: Event) {
+  const hex = (event.target as HTMLInputElement).value
+  const linear = (offset: number) => {
+    const srgb = parseInt(hex.slice(offset,offset+2),16)/255
+    return srgb <= .04045 ? srgb / 12.92 : ((srgb + .055) / 1.055) ** 2.4
+  }
+  change('emissive', [linear(1), linear(3), linear(5)])
+}
 const alphaMode = computed(() => effective.value.alphaMode || (value('opacity')<1 ? 'BLEND' : props.material.texture || props.binding?.textureAssetId ? 'MASK' : 'OPAQUE'))
 </script>
 
@@ -37,15 +59,13 @@ const alphaMode = computed(() => effective.value.alphaMode || (value('opacity')<
   <details class="material-editor">
     <summary><span class="swatch" :style="{background:`rgba(${material.color.slice(0,3).map(v=>Math.round(v*255)).join(',')},${material.color[3]})`}"/>{{ material.name }}</summary>
     <div class="material-fields">
-      <p>{{ t('materialPreviewHint') }}</p><p v-if="pbrLocked">{{ t('pbrTextureLocked') }}</p>
       <div class="texture"><span>{{ t('baseColorMap') }}<small>{{ binding?.textureAssetId ? t('customTexture') : material.texture || t('solidColor') }}</small></span><button @click="emit('texture')">{{ t('import') }}</button><button @click="emit('pick')">{{ t('chooseFromLibrary') }}</button></div>
-      <label v-for="key in (['metalness','roughness','opacity'] as const)" :key="key"><span>{{ t(key) }}<output>{{ value(key).toFixed(2) }}</output></span><input type="range" min="0" max="1" :step="key==='metalness'?1:0.01" :disabled="pbrLocked && key!=='opacity'" :aria-label="`${material.name} ${t(key)}`" :value="value(key)" @input="number($event,key)" @change="number($event,key,true)"/></label>
-      <label class="inline">{{ t('emissiveColor') }}<input type="color" :disabled="pbrLocked" :value="emission" @change="setEmission"/></label>
+      <label v-for="key in (['metalness','roughness','opacity'] as const)" :key="key"><span>{{ t(key) }}<output>{{ value(key).toFixed(2) }}</output></span><input type="range" min="0" max="1" step="0.01" :disabled="locked(key)" :aria-label="`${material.name} ${t(key)}`" :value="value(key)" @input="number($event,key)" @change="number($event,key,true)"/></label>
+      <label class="inline">{{ t('emissiveColor') }}<input type="color" :disabled="specularMapped" :value="emission" @change="setEmission"/></label>
       <label class="inline">{{ t('alphaMode') }}<select :value="alphaMode" @change="change('alphaMode',($event.target as HTMLSelectElement).value as MaterialProperties['alphaMode'])"><option value="OPAQUE">{{ t('alphaOpaque') }}</option><option value="MASK">{{ t('alphaMask') }}</option><option value="BLEND">{{ t('alphaBlend') }}</option></select></label>
       <label v-if="alphaMode==='MASK'"><span>{{ t('alphaCutoff') }}<output>{{ value('alphaCutoff').toFixed(2) }}</output></span><input type="range" min="0" max="1" step="0.01" :value="value('alphaCutoff')" @input="number($event,'alphaCutoff')" @change="number($event,'alphaCutoff',true)"/></label>
       <label class="inline">{{ t('doubleSided') }}<input type="checkbox" :checked="effective.doubleSided ?? true" @change="change('doubleSided',($event.target as HTMLInputElement).checked)"/></label>
       <div v-for="channel in channels" :key="channel" class="texture"><span>{{ t(channelLabels[channel]) }}<small>{{ mapName(channel) }}</small></span><button @click="emit('texture',channel)">{{ t('import') }}</button><button @click="emit('pick',channel)">{{ t('chooseFromLibrary') }}</button></div>
-      <label><span>{{ t('normalScale') }}<output>{{ value('normalScale').toFixed(2) }}</output></span><input type="range" min="0" max="4" step="0.05" :disabled="pbrLocked" :value="value('normalScale')" @input="number($event,'normalScale')" @change="number($event,'normalScale',true)"/></label>
       <button v-if="binding" class="reset" @click="emit('reset')">{{ t('resetMaterial') }}</button>
     </div>
   </details>

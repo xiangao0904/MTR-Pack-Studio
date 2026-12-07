@@ -29,7 +29,7 @@ export const zhCN = {
   railInvalid: '请输入名称、有效的导出 ID 和大于零的重复间距。', reloadRail: '重新加载已保存的轨道',
   railReloadHint: '要放弃未保存的更改并重新加载轨道吗？', railLoadFailed: '无法加载轨道。',
   railEmpty: '请添加默认轨道或导入模型。', railDuplicate: '已存在同名或使用相同导出 ID 的轨道。',
-  metalness: '金属度', roughness: '粗糙度', opacity: '不透明度', emissiveColor: '自发光颜色', alphaMode: '透明模式', alphaOpaque: '不透明', alphaMask: '裁切', alphaBlend: '透明', alphaCutoff: '裁切阈值', doubleSided: '双面渲染', normalScale: '法线强度', resetMaterial: '重置材质', noTexture: '无纹理', baseColorMap: '基础颜色', normalMap: '法线贴图', metalnessMap: '金属度贴图', roughnessMap: '粗糙度贴图', emissiveMap: '自发光贴图', occlusionMap: '遮蔽贴图', labNormalMap: 'Lab PBR 法线贴图（_n）', labSpecularMap: 'Lab PBR 镜面反射贴图（_s）', pbrTextureLocked: '此材质由 PBR 贴图控制，PBR 滑块已禁用。', materialPreviewHint: 'PBR 滑块会即时更新预览，并以 Lab PBR 1.3 贴图导出。导入 _n 或 _s 贴图可使用纹理化的 PBR 材质，并会锁定相应控件。',
+  metalness: '金属度', roughness: '粗糙度', opacity: '不透明度', emissiveColor: '自发光颜色', alphaMode: '透明模式', alphaOpaque: '不透明', alphaMask: '裁切', alphaBlend: '透明', alphaCutoff: '裁切阈值', doubleSided: '双面渲染', resetMaterial: '重置材质', noTexture: '无纹理', baseColorMap: '基础颜色', normalMap: '法线贴图', metalnessMap: '金属度贴图', roughnessMap: '粗糙度贴图', emissiveMap: '自发光贴图', occlusionMap: '遮蔽贴图', labNormalMap: 'LabPBR 法线贴图（_n）', labSpecularMap: 'LabPBR 镜面反射贴图（_s）',
 
   ambientOcclusion: '环境光遮蔽', pixelTextures: '像素化纹理',
   home: '首页', newProject: '新建项目', openProject: '打开项目', recentProjects: '最近打开', allProjects: '所有项目',

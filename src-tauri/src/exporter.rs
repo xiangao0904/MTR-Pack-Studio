@@ -604,7 +604,7 @@ fn build_mtr3_bbmodel(container:&mut Container,train:&TrainDefinition,namespace:
     }
     let mut atlas=image::RgbaImage::new(width,height.max(1));let mut elements=Vec::new();let mut outliner=Vec::new();
     let mut normal_atlas=image::RgbaImage::from_pixel(width,height.max(1),image::Rgba([128,128,255,255]));
-    let mut spec_atlas=image::RgbaImage::from_pixel(width,height.max(1),image::Rgba([51,10,0,255]));
+    let mut spec_atlas=image::RgbaImage::from_pixel(width,height.max(1),image::Rgba([51,crate::lab_pbr::DEFAULT_F0,0,0]));
     for(mut model,image,lab,y) in chunks { if let Some(lab)=lab {image::imageops::replace(&mut normal_atlas,&lab[0],0,y as i64);image::imageops::replace(&mut spec_atlas,&lab[1],0,y as i64);} image::imageops::overlay(&mut atlas,&image,0,y as i64);elements.extend(model["elements"].as_array_mut().ok_or("Missing native elements")?.drain(..));outliner.extend(model["outliner"].as_array_mut().ok_or("Missing native groups")?.drain(..)); }
     let mut bytes=std::io::Cursor::new(Vec::new());image::DynamicImage::ImageRgba8(atlas).write_to(&mut bytes,image::ImageFormat::Png).map_err(|e|e.to_string())?;
     let lab=if has_pbr {Some([crate::lab_pbr::png(&normal_atlas)?,crate::lab_pbr::png(&spec_atlas)?])}else{None};
@@ -1298,6 +1298,7 @@ fn texture_bytes(
     asset: &AssetDefinition,
     material: Option<&ModelMaterial>,
     layer: &ModelLayer,
+    lab_pbr: bool,
 ) -> Result<Vec<u8>, String> {
     let color = material.map(|value| value.color).unwrap_or([1.0; 4]);
     let binding = material
@@ -1362,9 +1363,13 @@ fn texture_bytes(
             .map_err(|e| format!("Cannot decode texture: {e}"))?
             .to_rgba8();
         for pixel in image.pixels_mut() {
-            for channel in 0..4 {
-                pixel[channel] =
-                    (pixel[channel] as f32 * color[channel].clamp(0.0, 1.0)).round() as u8;
+            for (channel, factor) in color.into_iter().enumerate() {
+                let factor = factor.clamp(0.0, 1.0);
+                pixel[channel] = if lab_pbr && channel < 3 {
+                    crate::lab_pbr::encode_scaled_color(pixel[channel], factor)
+                } else {
+                    (pixel[channel] as f32 * factor).round() as u8
+                };
             }
         }
         let mut output = std::io::Cursor::new(Vec::new());
@@ -1373,7 +1378,13 @@ fn texture_bytes(
             .map_err(|e| e.to_string())?;
         Ok(output.into_inner())
     } else {
-        solid_png(color)
+        if lab_pbr {
+            let [r, g, b, a] = color.map(|v| v.clamp(0.0, 1.0));
+            let [r, g, b] = [r, g, b].map(|v| crate::lab_pbr::encode_scaled_color(255, v));
+            crate::lab_pbr::png(&image::RgbaImage::from_pixel(1, 1, image::Rgba([r, g, b, (a * 255.0).round() as u8])))
+        } else {
+            solid_png(color)
+        }
     }
 }
 fn write_texture(
@@ -1392,10 +1403,10 @@ fn write_texture(
 
 /// Resolve overrides as blob hashes and source channels as dependency filenames.
 fn pbr_texture_bundle(container:&mut Container,asset:&AssetDefinition,material:Option<&ModelMaterial>,layer:&ModelLayer,flip:bool)->Result<(Vec<u8>,Option<[Vec<u8>;2]>),String> {
-    let mut base=crate::lab_pbr::decode(&texture_bytes(container,asset,material,layer)?)?;
     let mut properties=material.map(|m|m.properties.clone()).unwrap_or_default();
     let binding=material.and_then(|m|layer.material_bindings.iter().find(|b|b.material_id==m.id));
     if let Some(b)=binding {properties.overlay(&b.properties);}
+    let mut base=crate::lab_pbr::decode(&texture_bytes(container,asset,material,layer,crate::lab_pbr::has_pbr(&properties))?)?;
     let mut maps=BTreeMap::new();
     for (channel,name) in &properties.maps {
         let hash=if let Some(hash)=binding.and_then(|b|b.properties.maps.get(channel)){hash.clone()}else {
@@ -1414,7 +1425,13 @@ fn pbr_texture_bundle(container:&mut Container,asset:&AssetDefinition,material:O
     let mut lab=crate::lab_pbr::encode(&properties,&maps,size)?;
     if flip && layer.flip_texture_v {
         base=image::imageops::flip_vertical(&base);
-        if let Some(maps)=lab.as_mut(){for bytes in maps { *bytes=crate::lab_pbr::png(&image::imageops::flip_vertical(&crate::lab_pbr::decode(bytes)?))?; }}
+        if let Some([normal, specular]) = lab.as_mut() {
+            let mut flipped_normal = image::imageops::flip_vertical(&crate::lab_pbr::decode(normal)?);
+            // Native BBMODEL keeps its UVs, so the packed normals must reflect the tangent Y.
+            for pixel in flipped_normal.pixels_mut() { pixel[1] = 255 - pixel[1]; }
+            *normal = crate::lab_pbr::png(&flipped_normal)?;
+            *specular = crate::lab_pbr::png(&image::imageops::flip_vertical(&crate::lab_pbr::decode(specular)?))?;
+        }
     }
     Ok((crate::lab_pbr::png(&base)?,lab))
 }
@@ -2215,8 +2232,10 @@ mod tests {
         let mut files=BTreeMap::new();
         let a=write_texture(&mut fixture.container,&asset,Some(&doc.materials[0]),"test","a",&layer,&mut files).unwrap();
         layer.material_bindings[0].properties.roughness=Some(0.9);
+        layer.material_bindings[0].properties.lab_reflectance=Some(166);
         let b=write_texture(&mut fixture.container,&asset,Some(&doc.materials[0]),"test","b",&layer,&mut files).unwrap();
         assert_ne!(a,b,"Different PBR materials must not overwrite siblings of the same albedo");
+        assert_eq!(crate::lab_pbr::decode(&files[&resource_path(&b).replace(".png","_s.png")]).unwrap().get_pixel(0,0)[1],166);
         for resource in [&a,&b] {let base=resource_path(resource);let spec=base.replace(".png","_s.png");let n=base.replace(".png","_n.png");assert_eq!(crate::lab_pbr::decode(&files[&base]).unwrap().dimensions(),crate::lab_pbr::decode(&files[&spec]).unwrap().dimensions());assert!(files.contains_key(&n));}
         let spec=crate::lab_pbr::png(&image::RgbaImage::from_pixel(2,2,image::Rgba([60,231,200,254]))).unwrap();
         let normal=crate::lab_pbr::png(&image::RgbaImage::from_pixel(2,2,image::Rgba([100,140,180,22]))).unwrap();
@@ -2250,6 +2269,32 @@ mod tests {
             let files=unzip(&path);let (name,bytes)=files.iter().find(|(p,b)|p.ends_with("_s.png")&&crate::lab_pbr::decode(b).unwrap().pixels().any(|p|p.0==[60,231,200,0])).unwrap();
             let spec=crate::lab_pbr::decode(bytes).unwrap();let base=crate::lab_pbr::decode(&files[&name.replace("_s.png",".png")]).unwrap();assert_eq!(base.dimensions(),spec.dimensions());
         }
+        fixture.finish();
+    }
+
+    #[test]
+    fn baked_lab_uv_flip_mirrors_the_samples_and_tangent_normal() {
+        use crate::material::TextureChannel;
+        let mut fixture = Fixture::new();
+        let (asset, doc) = load_asset(&mut fixture.container, "asset").unwrap();
+        let mut layer = fixture.train.carriages[0].body_models[0].clone();
+        let normal = image::RgbaImage::from_fn(1, 2, |_, y| {
+            if y == 0 { image::Rgba([120, 140, 153, 25]) } else { image::Rgba([100, 151, 130, 41]) }
+        });
+        let hash = fixture.container.put_blob(&crate::lab_pbr::png(&normal).unwrap(),"image/png").unwrap();
+        layer.material_bindings.push(crate::domain::MaterialBinding {
+            material_id: doc.materials[0].id.clone(),
+            texture_asset_id: None,
+            properties: crate::material::MaterialProperties {
+                maps: BTreeMap::from([(TextureChannel::LabNormal, hash)]),
+                ..Default::default()
+            },
+        });
+        layer.flip_texture_v = true;
+        let (_, maps) = pbr_texture_bundle(&mut fixture.container, &asset, Some(&doc.materials[0]), &layer, true).unwrap();
+        let normal = crate::lab_pbr::decode(&maps.unwrap()[0]).unwrap();
+        assert_eq!(normal.get_pixel(0, 0).0, [100, 104, 130, 41]);
+        assert_eq!(normal.get_pixel(0, normal.height()-1).0, [120, 115, 153, 25]);
         fixture.finish();
     }
 
@@ -2468,6 +2513,7 @@ mod tests {
             &asset,
             Some(&document.materials[0]),
             &layer,
+            false,
         )
         .unwrap();
         let image = image::load_from_memory(&original).unwrap().to_rgba8();
@@ -2489,6 +2535,7 @@ mod tests {
             &asset,
             Some(&document.materials[0]),
             &layer,
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -2499,6 +2546,8 @@ mod tests {
                 .0,
             [128, 0, 0, 255]
         );
+        let lab = texture_bytes(&mut fixture.container, &asset, Some(&document.materials[0]), &layer, true).unwrap();
+        assert_eq!(crate::lab_pbr::decode(&lab).unwrap().get_pixel(0, 0).0, [188, 0, 0, 255]);
         fixture.finish();
     }
     #[test]

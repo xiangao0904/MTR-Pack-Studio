@@ -14,6 +14,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { getModelPreview, getModelAsset, type RailDefinition, type MaterialBinding, type MaterialProperties, type ModelTransform, type RenderStage } from '../lib/projects'
 import { t } from '../i18n'
+import { DEFAULT_LAB_F0, labSpecularFactor, MAX_LAB_DIELECTRIC } from '../lib/lab-pbr'
 import { needsThumbnail } from '../lib/thumbnail-refresh'
 import { PreviewModelCache } from '../lib/preview-model-cache'
 import type { DoorPreviewOffset } from '../lib/door-preview'
@@ -124,20 +125,23 @@ const ownedMaterials = new WeakSet<THREE.Material>()
 let thumbnailTimer: number | undefined
 
 function textureBindings(bindings: MaterialBinding[]): MaterialBinding[] {
-  return bindings
-    .filter(binding => binding.textureAssetId || Object.keys(binding.properties?.maps ?? {}).length > 0)
-    .map(binding => ({
+  return bindings.flatMap(binding => {
+    const { maps, labReflectance } = binding.properties ?? {}
+    if (!binding.textureAssetId && !Object.keys(maps ?? {}).length && labReflectance == null) return []
+    return [{
       materialId: binding.materialId,
       textureAssetId: binding.textureAssetId,
-      properties: binding.properties?.maps ? { maps: binding.properties.maps } : undefined,
-    }))
+      // Reuse the same physical material while the dielectric slider changes its F0.
+      properties: { maps, labReflectance: labReflectance != null && labReflectance <= MAX_LAB_DIELECTRIC ? DEFAULT_LAB_F0 : labReflectance },
+    }]
+  })
 }
 function contentSignature() {
   return JSON.stringify([props.assets.map(asset=>({...asset,bindings:textureBindings(asset.bindings)})),props.vehicleLightsOn])
 }
 function scalarSignature() {
   return JSON.stringify(props.assets.map(asset=>[asset.key,asset.bindings.map(binding=>[binding.materialId,{
-    metalness:binding.properties?.metalness,roughness:binding.properties?.roughness,emissive:binding.properties?.emissive,
+    metalness:binding.properties?.metalness,labReflectance:binding.properties?.labReflectance,roughness:binding.properties?.roughness,emissive:binding.properties?.emissive,
     opacity:binding.properties?.opacity,alphaMode:binding.properties?.alphaMode,alphaCutoff:binding.properties?.alphaCutoff,
     normalScale:binding.properties?.normalScale,doubleSided:binding.properties?.doubleSided,
   }])]))
@@ -157,12 +161,17 @@ function applyMaterialOverrides() {
       const base=material.userData.previewBase as MaterialBase|undefined
       if(!base)continue
       const properties:MaterialProperties|undefined=asset.bindings.find(binding=>binding.materialId===material.userData.materialId)?.properties
-      material.metalness=material.userData.labPbr?base.metalness:properties?.metalness??base.metalness
-      material.roughness=material.userData.labPbr?base.roughness:properties?.roughness??base.roughness
+      const { labSpecular, labNormal, labReflectance } = material.userData
+      material.metalness=labSpecular||labReflectance?base.metalness:properties?.metalness??base.metalness
+      material.roughness=labSpecular?base.roughness:properties?.roughness??base.roughness
+      const green = properties?.labReflectance
+      if (labReflectance && !labSpecular && green != null && green <= MAX_LAB_DIELECTRIC && material instanceof THREE.MeshPhysicalMaterial) {
+        material.specularColor.setScalar(labSpecularFactor(green))
+      }
       material.opacity=properties?.opacity??base.opacity
-      const emission=material.userData.labPbr?base.emissive:properties?.emissive??base.emissive
+      const emission=labSpecular?base.emissive:properties?.emissive??base.emissive
       material.emissive.setRGB(emission[0],emission[1],emission[2])
-      const normalScale=material.userData.labPbr?undefined:properties?.normalScale
+      const normalScale=labNormal?undefined:properties?.normalScale
       material.normalScale.set(normalScale??base.normalScale[0],normalScale??base.normalScale[1])
       const mode=properties?.alphaMode
       const transparent=base.stageTransparent||(mode==='BLEND')||(!mode&&(base.transparent||material.opacity<1))

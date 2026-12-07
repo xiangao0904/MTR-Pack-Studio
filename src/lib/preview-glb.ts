@@ -1,4 +1,5 @@
 import type { MaterialBinding } from './projects'
+import { LAB_PREVIEW_IOR, labSpecularFactor, MAX_LAB_DIELECTRIC } from './lab-pbr.ts'
 /** Browser demo only: embed replacement images using the same material IDs as native GLB output. */
 export function bindPreviewTextures(source: ArrayBuffer, replacements: { materialId: string; bytes: ArrayBuffer; channel?: string }[], bindings: MaterialBinding[] = []): ArrayBuffer {
   if (!replacements.length && !bindings.length) return source
@@ -27,6 +28,17 @@ export function bindPreviewTextures(source: ArrayBuffer, replacements: { materia
     if(!material)continue
     const p=binding.properties || {},pbr=material.pbrMetallicRoughness
     if(p.metalness!=null)pbr.metallicFactor=p.metalness
+    if(p.labReflectance!=null) {
+      const dielectric=p.labReflectance<=MAX_LAB_DIELECTRIC
+      pbr.metallicFactor=dielectric?0:1
+      material.extras.labReflectance=true
+      if(dielectric) {
+        material.extensions ||= {}
+        material.extensions.KHR_materials_ior={ior:LAB_PREVIEW_IOR}
+        material.extensions.KHR_materials_specular={specularColorFactor:Array(3).fill(labSpecularFactor(p.labReflectance))}
+        document.extensionsUsed=[...new Set([...(document.extensionsUsed??[]),'KHR_materials_ior','KHR_materials_specular'])]
+      }
+    }
     if(p.roughness!=null)pbr.roughnessFactor=p.roughness
     if(p.emissive!=null)material.emissiveFactor=p.emissive
     if(p.opacity!=null){pbr.baseColorFactor ||= [1,1,1,1];pbr.baseColorFactor[3]=p.opacity;if(p.alphaMode==null && p.opacity<1)material.alphaMode='BLEND'}

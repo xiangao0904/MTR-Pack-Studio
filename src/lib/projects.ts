@@ -11,7 +11,7 @@ export type PlacementPreset = 'all' | 'first' | 'last' | 'odd' | 'even' | 'every
 export interface CarPlacementRule { preset: PlacementPreset; every?: number; offset: number; whitelist: string; blacklist: string }
 export interface EndConfiguration { gangway: boolean; barrier: boolean }
 export type TextureChannel = 'normal' | 'metalness' | 'roughness' | 'emissive' | 'occlusion' | 'labNormal' | 'labSpecular'
-export interface MaterialProperties { metalness?: number | null; roughness?: number | null; emissive?: [number, number, number] | null; opacity?: number | null; alphaMode?: 'OPAQUE' | 'MASK' | 'BLEND' | null; alphaCutoff?: number | null; normalScale?: number | null; doubleSided?: boolean | null; maps?: Partial<Record<TextureChannel, string>> }
+export interface MaterialProperties { metalness?: number | null; labReflectance?: number | null; roughness?: number | null; emissive?: [number, number, number] | null; opacity?: number | null; alphaMode?: 'OPAQUE' | 'MASK' | 'BLEND' | null; alphaCutoff?: number | null; normalScale?: number | null; doubleSided?: boolean | null; maps?: Partial<Record<TextureChannel, string>> }
 export interface MaterialBinding { materialId: string; textureAssetId?: string; properties?: MaterialProperties }
 export interface ModelTransform { translation: [number,number,number]; rotation: [number,number,number]; scale: [number,number,number] }
 export type RenderStage = 'EXTERIOR' | 'INTERIOR' | 'INTERIOR_TRANSLUCENT' | 'LIGHT' | 'ALWAYS_ON_LIGHT'
@@ -248,8 +248,9 @@ export async function getModelPreview(assetId: string, materialBindings: Materia
       if(binding.textureAssetId)replacements.push({materialId:binding.materialId,bytes:await getImageAsset(binding.textureAssetId)})
       const maps=binding.properties?.maps || {}
       for(const channel of ['normal','emissive','occlusion'] as const)if(maps[channel])replacements.push({materialId:binding.materialId,channel,bytes:await getImageAsset(maps[channel]!)})
-      if(maps.metalness || maps.roughness) {
-        const packed=await packMetallicRoughness(maps.metalness ? await getImageAsset(maps.metalness) : undefined,maps.roughness ? await getImageAsset(maps.roughness) : undefined)
+      const metalness = binding.properties?.labReflectance == null ? maps.metalness : undefined
+      if(metalness || maps.roughness) {
+        const packed=await packMetallicRoughness(metalness ? await getImageAsset(metalness) : undefined,maps.roughness ? await getImageAsset(maps.roughness) : undefined)
         replacements.push({materialId:binding.materialId,channel:'metallicRoughness',bytes:packed})
       }
     }

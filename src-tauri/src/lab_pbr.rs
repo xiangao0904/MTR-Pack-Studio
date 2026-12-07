@@ -24,20 +24,28 @@ pub fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
         .map(|i| i.to_rgba8())
         .map_err(|e| format!("Cannot decode PBR texture: {e}"))
 }
-pub fn has_lab(p: &MaterialProperties) -> bool {
-    p.maps.contains_key(&C::LabNormal) || p.maps.contains_key(&C::LabSpecular)
-}
+pub const MAX_DIELECTRIC: u8 = 229;
+pub const DEFAULT_F0: u8 = 10;
+pub const PREVIEW_IOR: f32 = 100.0;
+const PREVIEW_IOR_F0: f32 = ((PREVIEW_IOR - 1.0) / (PREVIEW_IOR + 1.0))
+    * ((PREVIEW_IOR - 1.0) / (PREVIEW_IOR + 1.0));
+
 pub fn has_pbr(p: &MaterialProperties) -> bool {
-    p.metalness.is_some() || p.roughness.is_some() || p.emissive.is_some() || !p.maps.is_empty()
+    p.lab_reflectance.is_some()
+        || p.metalness.is_some()
+        || p.roughness.is_some()
+        || p.emissive.is_some()
+        || !p.maps.is_empty()
 }
 
 /// Export imported Lab channels unchanged; otherwise bake conventional maps and factors.
-/// Lab supports discrete conductors. Fractional conventional metalness uses a 0.5 threshold.
+/// Conventional metalness needs an approximation when no Lab reflectance is authored.
 pub fn encode(
     p: &MaterialProperties,
     maps: &BTreeMap<C, Vec<u8>>,
     size: (u32, u32),
 ) -> Result<Option<[Vec<u8>; 2]>, String> {
+    p.validate()?;
     if !has_pbr(p) {
         return Ok(None);
     }
@@ -57,7 +65,6 @@ pub fn encode(
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let sample = |c, x, y, default| maps.get(&c).map_or(default, |i| i.get_pixel(x, y).0);
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let locked = has_lab(p);
     let normal = image::RgbaImage::from_fn(size.0, size.1, |x, y| {
         if let Some(i) = maps.get(&C::LabNormal) {
             return *i.get_pixel(x, y);
@@ -66,11 +73,7 @@ pub fn encode(
             return image::Rgba([128, 128, sample(C::Occlusion, x, y, [255; 4])[0], 255]);
         }
         let n = sample(C::Normal, x, y, [128, 128, 255, 255]);
-        let strength = if locked {
-            1.0
-        } else {
-            p.normal_scale.unwrap_or(1.0)
-        };
+        let strength = p.normal_scale.unwrap_or(1.0);
         let nx = (n[0] as f32 / 255.0 * 2.0 - 1.0) * strength;
         let ny = (n[1] as f32 / 255.0 * 2.0 - 1.0) * strength;
         let length = (nx * nx + ny * ny).sqrt().max(1.0);
@@ -96,13 +99,10 @@ pub fn encode(
             .fold(0.0_f32, f32::max);
         image::Rgba([
             byte(1.0 - rough),
-            if metal >= 0.5 { 255 } else { 10 },
+            p.lab_reflectance
+                .unwrap_or(if metal >= 0.5 { 255 } else { DEFAULT_F0 }),
             0,
-            if e > 0.0 {
-                (e.clamp(0.0, 1.0) * 254.0).round() as u8
-            } else {
-                255
-            },
+            (e.clamp(0.0, 1.0) * 254.0).round() as u8,
         ])
     });
     Ok(Some([png(&normal)?, png(&spec)?]))
@@ -112,17 +112,15 @@ pub struct Preview {
     pub normal: Option<Vec<u8>>,
     pub ao: Option<Vec<u8>>,
     pub rough_metal: Option<Vec<u8>>,
-    pub emission: Option<Vec<u8>>,
     pub reflectance: Option<Vec<u8>>,
 }
 /// Decode Lab data to OpenGL normals, linear AO, glTF perceptual roughness/metalness,
-/// sRGB emission masks and KHR_materials_specular dielectric F0.
-pub fn preview(normal: Option<&Vec<u8>>, spec: Option<&Vec<u8>>) -> Result<Preview, String> {
+/// and KHR_materials_specular dielectric F0.
+pub fn preview(normal: Option<&Vec<u8>>, spec: Option<&image::RgbaImage>) -> Result<Preview, String> {
     let mut result = Preview {
         normal: None,
         ao: None,
         rough_metal: None,
-        emission: None,
         reflectance: None,
     };
     if let Some(bytes) = normal {
@@ -148,8 +146,7 @@ pub fn preview(normal: Option<&Vec<u8>>, spec: Option<&Vec<u8>>) -> Result<Previ
             },
         ))?);
     }
-    if let Some(bytes) = spec {
-        let source = decode(bytes)?;
+    if let Some(source) = spec {
         let map = |f: fn([u8; 4]) -> [u8; 4]| {
             png(&image::RgbaImage::from_fn(
                 source.width(),
@@ -158,43 +155,69 @@ pub fn preview(normal: Option<&Vec<u8>>, spec: Option<&Vec<u8>>) -> Result<Previ
             ))
         };
         result.rough_metal = Some(map(|p| {
-            [255, 255 - p[0], if p[1] >= 230 { 255 } else { 0 }, 255]
-        })?);
-        result.emission = Some(map(|p| {
-            let e = if p[3] == 255 {
-                0
-            } else {
-                (linear_to_srgb(p[3] as f32 / 254.0) * 255.0).round() as u8
-            };
-            [e, e, e, 255]
+            [255, 255 - p[0], if p[1] > MAX_DIELECTRIC { 255 } else { 0 }, 255]
         })?);
         // Three's physical material multiplies dielectric F0 by specularColor.
         // IOR=100 gives a base F0 near 1; compensate it in the decoded texture.
         result.reflectance = Some(map(|p| {
-            let f = if p[1] < 230 {
-                (p[1] as f32 / 255.0 / 0.9607882).min(1.0)
+            let f = if p[1] <= MAX_DIELECTRIC {
+                specular_factor(p[1])
             } else {
                 1.0
             };
-            let s = (if f <= 0.0031308 {
-                12.92 * f
-            } else {
-                1.055 * f.powf(1.0 / 2.4) - 0.055
-            } * 255.0)
-                .round() as u8;
+            let s = (linear_to_srgb(f) * 255.0).round() as u8;
             [s, s, s, 255]
         })?);
     }
     Ok(result)
 }
+
+pub fn specular_factor(green: u8) -> f32 {
+    green as f32 / 255.0 / PREVIEW_IOR_F0
+}
+
+pub fn emission_texture(
+    base: Option<&image::RgbaImage>,
+    spec: &image::RgbaImage,
+) -> Result<Option<Vec<u8>>, String> {
+    if !spec.pixels().any(|p| (1..=254).contains(&p[3])) {
+        return Ok(None);
+    }
+    let (width, height) = combined_size(base, spec)?;
+    let image = image::RgbaImage::from_fn(width, height, |x, y| {
+        let strength = sample(spec, x, y, width, height)[3];
+        let strength = if strength == 255 { 0.0 } else { strength as f32 / 254.0 };
+        let albedo = base.map_or([255; 4], |i| sample(i, x, y, width, height));
+        let [r, g, b, _] = albedo.map(|v| encode_scaled_color(v, strength));
+        image::Rgba([r, g, b, 255])
+    });
+    Ok(Some(png(&image)?))
+}
 // Predefined conductor F0 at normal incidence, computed from Lab's published n/k.
 // Lab albedo tints these reflections. glTF expresses the result as metallic base color.
-pub fn conductor_base(base: Option<&Vec<u8>>, spec: &Vec<u8>) -> Result<Option<Vec<u8>>, String> {
-    let spec = decode(spec)?;
+pub fn conductor_base(
+    base: Option<&image::RgbaImage>,
+    spec: &image::RgbaImage,
+) -> Result<Option<Vec<u8>>, String> {
     if !spec.pixels().any(|p| (230..=237).contains(&p[1])) {
         return Ok(None);
     }
-    let base = base.map(|b| decode(b)).transpose()?;
+    let (width, height) = combined_size(base, spec)?;
+    let tints: [_; 8] = std::array::from_fn(|index| conductor_f0(230 + index as u8).unwrap());
+    let image = image::RgbaImage::from_fn(width, height, |x, y| {
+        let mut pixel = base.map_or([255; 4], |i| sample(i, x, y, width, height));
+        let green = sample(spec, x, y, width, height)[1];
+        if let Some(f0) = green.checked_sub(230).and_then(|index| tints.get(index as usize)) {
+            for c in 0..3 {
+                pixel[c] = encode_scaled_color(pixel[c], f0[c]);
+            }
+        }
+        image::Rgba(pixel)
+    });
+    Ok(Some(png(&image)?))
+}
+
+pub fn conductor_f0(code: u8) -> Option<[f32; 3]> {
     let nk = [
         ([2.9114, 2.9497, 2.5845], [3.0893, 2.9318, 2.7670]),
         ([0.18299, 0.42108, 1.3734], [3.4242, 2.3459, 1.7704]),
@@ -205,30 +228,28 @@ pub fn conductor_base(base: Option<&Vec<u8>>, spec: &Vec<u8>) -> Result<Option<V
         ([2.3757, 2.0847, 1.8453], [4.2655, 3.7153, 3.1365]),
         ([0.15943, 0.14512, 0.13547], [3.9291, 3.1900, 2.3808]),
     ];
-    let size = base.as_ref().map_or((spec.width(), spec.height()), |i| {
+    let &(n, k) = nk.get(code.checked_sub(230)? as usize)?;
+    Some(std::array::from_fn(|c| {
+        ((n[c] - 1.0_f32).powi(2) + k[c] * k[c]) / ((n[c] + 1.0).powi(2) + k[c] * k[c])
+    }))
+}
+
+fn combined_size(base: Option<&image::RgbaImage>, spec: &image::RgbaImage) -> Result<(u32, u32), String> {
+    let size = base.map_or(spec.dimensions(), |i| {
         (i.width().max(spec.width()), i.height().max(spec.height()))
     });
-    let image = image::RgbaImage::from_fn(size.0, size.1, |x, y| {
-        let mut pixel = base
-            .as_ref()
-            .map(|i| {
-                i.get_pixel(x * i.width() / size.0, y * i.height() / size.1)
-                    .0
-            })
-            .unwrap_or([255; 4]);
-        let metal = spec.get_pixel(x * spec.width() / size.0, y * spec.height() / size.1)[1];
-        if (230..=237).contains(&metal) {
-            let (n, k) = nk[(metal - 230) as usize];
-            for c in 0..3 {
-                let f0 =
-                    ((n[c] - 1.0_f32).powi(2) + k[c] * k[c]) / ((n[c] + 1.0).powi(2) + k[c] * k[c]);
-                pixel[c] = (linear_to_srgb(srgb_to_linear(pixel[c] as f32 / 255.0) * f0) * 255.0)
-                    .round() as u8;
-            }
-        }
-        image::Rgba(pixel)
-    });
-    Ok(Some(png(&image)?))
+    if size.0 as u64 * size.1 as u64 * 4 > 256 * 1024 * 1024 {
+        return Err("PBR texture dimensions exceed the image memory limit.".into());
+    }
+    Ok(size)
+}
+
+fn sample(image: &image::RgbaImage, x: u32, y: u32, width: u32, height: u32) -> [u8; 4] {
+    image.get_pixel(x * image.width() / width, y * image.height() / height).0
+}
+
+pub fn encode_scaled_color(value: u8, scale: f32) -> u8 {
+    (linear_to_srgb(srgb_to_linear(value as f32 / 255.0) * scale) * 255.0).round() as u8
 }
 pub fn srgb_to_linear(v: f32) -> f32 {
     if v <= 0.04045 {
@@ -260,7 +281,7 @@ mod tests {
         };
         let [n, s] = encode(&p, &BTreeMap::new(), (2, 3)).unwrap().unwrap();
         assert_eq!(decode(&n).unwrap().get_pixel(0, 0).0, [128, 128, 255, 255]);
-        assert_eq!(decode(&s).unwrap().get_pixel(0, 0).0, [191, 255, 0, 255]);
+        assert_eq!(decode(&s).unwrap().get_pixel(0, 0).0, [191, 255, 0, 0]);
         assert_eq!(decode(&s).unwrap().dimensions(), (2, 3));
         assert!(
             encode(&MaterialProperties::default(), &BTreeMap::new(), (1, 1))
@@ -286,7 +307,8 @@ mod tests {
         .unwrap();
         assert_eq!(decode(&result[0]).unwrap(), decode(&n).unwrap());
         assert_eq!(decode(&result[1]).unwrap(), decode(&s).unwrap());
-        let decoded = preview(Some(&n), Some(&s)).unwrap();
+        let spec = decode(&s).unwrap();
+        let decoded = preview(Some(&n), Some(&spec)).unwrap();
         assert_eq!(
             decode(&decoded.normal.unwrap()).unwrap().get_pixel(0, 0)[1],
             155
@@ -303,26 +325,71 @@ mod tests {
             [255, 178, 255, 255]
         );
         assert_eq!(
-            decode(&decoded.emission.unwrap()).unwrap().get_pixel(0, 0)[0],
+            decode(&emission_texture(None, &spec).unwrap().unwrap()).unwrap().get_pixel(0, 0)[0],
             255
         );
-        let decoded = preview(None, Some(&pixel([0, 10, 0, 255]))).unwrap();
-        assert_eq!(
-            decode(&decoded.emission.unwrap()).unwrap().get_pixel(0, 0)[0],
-            0
-        );
+        let spec = decode(&pixel([0, 10, 0, 255])).unwrap();
+        assert!(emission_texture(None, &spec).unwrap().is_none());
+    }
+
+    #[test]
+    fn authored_reflectance_overrides_metalness_without_crossing_the_conductor_boundary() {
+        for green in [0, 166, MAX_DIELECTRIC, 230, 237, 255] {
+            let p = MaterialProperties {
+                lab_reflectance: Some(green),
+                metalness: Some(0.89),
+                ..Default::default()
+            };
+            let [_, s] = encode(&p, &BTreeMap::new(), (1, 1)).unwrap().unwrap();
+            let s = decode(&s).unwrap();
+            assert_eq!(s.get_pixel(0, 0)[1], green);
+            let decoded = preview(None, Some(&s)).unwrap();
+            let rough_metal = decode(&decoded.rough_metal.unwrap()).unwrap();
+            assert_eq!(rough_metal.get_pixel(0, 0)[2], if green > MAX_DIELECTRIC { 255 } else { 0 });
+            if green <= MAX_DIELECTRIC {
+                let color = decode(&decoded.reflectance.unwrap()).unwrap().get_pixel(0, 0)[0];
+                let f0 = srgb_to_linear(color as f32 / 255.0) * PREVIEW_IOR_F0;
+                assert!((f0 - green as f32 / 255.0).abs() < 0.005);
+            }
+        }
+        let p = MaterialProperties { lab_reflectance: Some(238), ..Default::default() };
+        assert!(encode(&p, &BTreeMap::new(), (1, 1)).is_err());
+    }
+
+    #[test]
+    fn emission_combines_linear_strength_with_full_resolution_srgb_albedo() {
+        let base = image::RgbaImage::from_fn(4, 1, |x, _| image::Rgba([255, (x * 85) as u8, 0, 255]));
+        let spec = image::RgbaImage::from_fn(2, 1, |x, _| image::Rgba([0, 10, 0, if x == 0 { 127 } else { 255 }]));
+        let emission = decode(&emission_texture(Some(&base), &spec).unwrap().unwrap()).unwrap();
+        assert_eq!(emission.dimensions(), base.dimensions());
+        assert_eq!(emission.get_pixel(0, 0).0, [188, 0, 0, 255]);
+        assert_eq!(emission.get_pixel(1, 0).0, [188, 60, 0, 255]);
+        assert_eq!(emission.get_pixel(2, 0).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn lab_specular_leaves_conventional_normal_strength_intact() {
+        let p = MaterialProperties {
+            normal_scale: Some(0.5),
+            maps: BTreeMap::from([(C::LabSpecular, "s".into()), (C::Normal, "n".into())]),
+            ..Default::default()
+        };
+        let maps = BTreeMap::from([(C::Normal, pixel([191, 191, 255, 255])), (C::LabSpecular, pixel([12, 234, 77, 0]))]);
+        let [n, s] = encode(&p, &maps, (2, 2)).unwrap().unwrap();
+        assert_eq!(decode(&n).unwrap().get_pixel(1, 1).0, [159, 96, 255, 255]);
+        assert_eq!(decode(&s).unwrap().get_pixel(1, 1).0, [12, 234, 77, 0]);
     }
     #[test]
     fn conductor_ids_produce_distinct_reflection_colors() {
         let gold = decode(
-            &conductor_base(None, &pixel([0, 231, 0, 255]))
+            &conductor_base(None, &decode(&pixel([0, 231, 0, 255])).unwrap())
                 .unwrap()
                 .unwrap(),
         )
         .unwrap();
         let p = gold.get_pixel(0, 0);
         assert!(p[0] > p[1] && p[1] > p[2]);
-        assert!(conductor_base(None, &pixel([0, 255, 0, 255]))
+        assert!(conductor_base(None, &decode(&pixel([0, 255, 0, 255])).unwrap())
             .unwrap()
             .is_none());
     }

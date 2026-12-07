@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "camelCase", default)]
 pub struct MaterialProperties {
     pub metalness: Option<f32>,
+    /// LabPBR specular green byte. Overrides the conventional metalness workflow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lab_reflectance: Option<u8>,
     pub roughness: Option<f32>,
     pub emissive: Option<[f32; 3]>,
     pub opacity: Option<f32>,
@@ -57,6 +60,7 @@ impl MaterialProperties {
         macro_rules! field { ($($name:ident),*) => { $(if edit.$name.is_some() { self.$name = edit.$name; })* }; }
         field!(
             metalness,
+            lab_reflectance,
             roughness,
             emissive,
             opacity,
@@ -69,6 +73,9 @@ impl MaterialProperties {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.lab_reflectance.is_some_and(|v| (238..255).contains(&v)) {
+            return Err("Choose a dielectric F0 or a defined LabPBR metal.".into());
+        }
         for (name, value) in [
             ("metalness", self.metalness),
             ("roughness", self.roughness),

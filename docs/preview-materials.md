@@ -127,35 +127,36 @@ background cubemap and PMREM rebuild 120 ms after sky parameters stop changing;
 intermediate light and fog values appear immediately. A mode switch or model rebuild
 still performs a complete setup. The last slider value is always used for the sky.
 
-## Lab PBR 1.3
+## LabPBR 1.3
 
-Materials accept **Lab PBR normal (_n)** and **Lab PBR specular (_s)** images through
-file import or the texture library. These are distinct from conventional normal,
-roughness and metalness maps. Importing a PBR map locks PBR sliders and the emission
-picker for that material; base-color images leave sliders available. Opacity,
-cutout, culling and transparency remain editable. Reset material removes the layer's
-custom bindings. Source PBR maps continue to control materials after reset.
+Materials accept **LabPBR normal (_n)** and **LabPBR specular (_s)** images through
+file import or the texture library. The normal texture supplies normal, AO and
+height data. The specular texture supplies smoothness, reflectance, porosity or
+subsurface scattering, and emission. Each packed texture overrides its own channels.
+Conventional maps multiply the corresponding scalar or color. Reset material removes
+the layer's custom bindings.
 
-Without PBR maps, material sliders update Three.js material values on the next
-animation frame without rebuilding GLB or waiting for project saves. Export bakes
-those values into uniform `_n.png` / `_s.png` siblings of each color texture.
-Conventional PBR maps are also converted. MTL stays on the existing color/opacity
-contract: Minecraft gets the material properties from Lab textures.
+Use a LabPBR specular texture to supply custom dielectric F0 or conductor
+identifiers. Conventional metalness is editable on a continuous scale and
+approximated during export using a 0.5 threshold. Its two export values are 10
+for default dielectric F0 and 255 for generic metal. Generic metal uses albedo
+as F0. Sliders update Three.js material values without rebuilding the model
+for each slider step.
 
 The Lab specular red channel stores perceptual smoothness. Three.js/glTF roughness
 is also perceptual, so conversion is `smoothness = 1 - roughness`. Both renderers
-square perceptual roughness for the GGX distribution. Green is linear dielectric
-F0 (0–229) or a conductor identifier (230–255). The metalness slider selects 0 or 1;
-legacy fractional values and conventional metalness maps use a 0.5 threshold when
-baked. Default dielectric F0 is 10/255; generic metal uses 255. Blue defaults to 0
-and alpha stores emission strength in 0–254; 255 means no emission. Conventional
-emission colors/maps contribute their maximum linear channel as intensity; Lab
-uses the base color for the emitted hue.
+square perceptual roughness for the GGX distribution. Generated textures use
+neutral AO and height where no source supplies them. Specular blue defaults to
+zero, and generated emission strength is stored linearly from 0 to 254.
+Imported alpha 255 disables emission. Conventional emission colors and maps
+contribute their maximum linear channel as intensity. LabPBR uses albedo for
+the emitted hue.
 
 Preview reconstructs normal Z, flips DirectX normal Y for OpenGL, decodes AO,
 roughness, conductor masks and emission, and represents dielectric F0 through glTF
 physical material extensions. The eight defined conductor types use the published
-normal-incidence reflectance derived from their n/k constants, tinted by albedo.
+normal-incidence reflectance derived from their n/k constants, tinted by albedo
+in the desktop app. The browser demo uses generic metals for saved conductor overrides.
 This is an RGB approximation of conductor Fresnel. Height/parallax, wetness/porosity
 and subsurface scattering are preserved in exported Lab channels but are not
 simulated in the preview. In-game results depend on the shader pack and MTR's
@@ -165,9 +166,11 @@ Export includes `texture.properties` declaring `format=lab-pbr/1.3`. Base, norma
 and specular siblings have identical dimensions and share a hash of the complete
 material, keeping equal albedos with different PBR values independent. Imported Lab
 pixels retain all four channels, including alpha data, with nearest resampling when
-sizes differ. OBJ, MQO, static eye candy, rails and native BBMODEL exports use this
-pipeline. Native MTR 3 atlases copy PBR channels into the same tiles as color using
-raw pixel replacement; alpha is data and must never be composited.
+sizes differ. LabPBR albedo tint is applied in linear light before encoding the
+color PNG. OBJ, MQO, static eye candy, rails and native BBMODEL exports use this
+pipeline. Native MTR 3 atlases copy PBR channels into the same tiles as color
+without compositing alpha. A vertical flip baked into a native BBMODEL texture
+also mirrors tangent-space normal Y.
 
 References: [shaderLABS LabPBR Material Standard](https://shaderlabs.org/wiki/LabPBR_Material_Standard)
 and [Iris texture format declaration](https://shaders.properties/current/how-to/pbr_standards/).
