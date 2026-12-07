@@ -21,7 +21,7 @@ import type { PreviewLayer } from '../lib/preview-layer'
 export type { PreviewLayer } from '../lib/preview-layer'
 
 export interface PreviewGuide { key: string; length: number; width: number; z: number; reversed: boolean }
-const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; selectedPartIds?: string[]; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string; doorOffsets?: DoorPreviewOffset[] }>(), { builtInRailId: '', showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
+const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; showCarriageFootprint?: boolean; selectedPartIds?: string[]; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string; doorOffsets?: DoorPreviewOffset[] }>(), { builtInRailId: '', showCarriageFootprint: true, showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
 const emit = defineEmits<{ select: [selection: { partId: string; layerId: string; carriageId: string; instanceKey?: string }]; clearSelection: []; error: [message: string]; thumbnail: [carriageId: string, signature: string, bytes: Uint8Array]; progress: [completed: number, total: number]; ready: [] }>()
 const host = ref<HTMLDivElement>()
 const modeTransitionKey = ref(0)
@@ -448,6 +448,7 @@ function rebuildGuides() {
   if (!scene) return
   if (guides) { scene.remove(guides); disposeObject(guides) }
   guides = new THREE.Group()
+  guides.visible = props.showCarriageFootprint
   for (const guide of props.guides) {
     const width=Math.max(.1,guide.width),length=Math.max(.1,guide.length)
     const plane=new THREE.Mesh(new THREE.PlaneGeometry(width,length),new THREE.MeshStandardMaterial({color:0x3f9fd4,emissive:0x3f9fd4,emissiveIntensity:.3,roughness:1,metalness:0,transparent:true,opacity:.14,side:THREE.DoubleSide,depthWrite:false}))
@@ -460,10 +461,15 @@ function rebuildGuides() {
 }
 function contentBounds(includeHidden = false) {
   content?.updateWorldMatrix(true, true)
-  const box = new THREE.Box3()
-  content?.traverse(object => { if (object instanceof THREE.Mesh && (includeHidden || isVisible(object))) box.expandByObject(object) })
-  for (const guide of props.guides) { box.expandByPoint(new THREE.Vector3(-guide.width/2,0,guide.z-guide.length/2)); box.expandByPoint(new THREE.Vector3(guide.width/2,3,guide.z+guide.length/2)) }
-  return box
+  const bounds = new THREE.Box3(), meshBounds = new THREE.Box3()
+  const expand = (object: THREE.Object3D) => {
+    if (!(object instanceof THREE.Mesh)) return
+    if (!object.geometry.boundingBox) object.geometry.computeBoundingBox()
+    if (object.geometry.boundingBox) bounds.union(meshBounds.copy(object.geometry.boundingBox).applyMatrix4(object.matrixWorld))
+  }
+  if (includeHidden) content?.traverse(expand)
+  else content?.traverseVisible(expand)
+  return bounds
 }
 function positionCamera(target: THREE.PerspectiveCamera, box: THREE.Box3, mode: PreviewRenderMode) {
   const center=box.getCenter(new THREE.Vector3()); const size=Math.max(2,box.getSize(new THREE.Vector3()).length())
@@ -633,7 +639,7 @@ function scheduleMinecraftReflections() {
     const latest=normalizeViewportSettings(props.renderMode,props.settings)
     environment.setEnvironmentMap(environmentMap.update('minecraft',latest),environmentMap.background)
     environment.refreshEnvironment()
-    const hidden=grid?[previewRoot,grid]:[previewRoot]
+    const hidden = [previewRoot, grid, guides].filter(object => object !== undefined)
     try {
       environment.setEnvironmentMap(environmentMap.captureMinecraftScene(scene,environment.reflectionCapturePosition(),hidden),environmentMap.background)
       environment.refreshEnvironment()
@@ -819,6 +825,10 @@ watch(contentSignature,()=>void rebuild())
 watch(scalarSignature,()=>{applyMaterialOverrides();observeThumbnail()})
 watch(()=>[props.thumbnailCarriageId,props.thumbnailModelSignature,props.thumbnailSavedSignature],observeThumbnail)
 watch(()=>JSON.stringify(props.guides),()=>{rebuildGuides();void rebuildRails()})
+watch(() => props.showCarriageFootprint, visible => {
+  if (guides) guides.visible = visible
+  requestRender()
+})
 watch(()=>[props.showRails,JSON.stringify(props.previewRail),props.builtInRailId],()=>void rebuildRails())
 watch(()=>props.groundHeight,updateEnvironment)
 watch(()=>[props.selectedPartIds,props.selectedLayer,props.selectedInstanceKey],updateSelection)

@@ -98,4 +98,5 @@ export const en = {
   standard: 'Standard', standardSlow: 'Standard (slow)', constant: 'Constant', plugFast: 'Plug fast', plugSlow: 'Plug slow',
   doorOutward: 'Outward (m)', doorTravel: 'Travel Z (m)',
   sunAzimuthOffset: 'Sun direction offset',
+  sceneOverlays: 'Overlays', carriageFootprint: 'Carriage footprint',
 } as const

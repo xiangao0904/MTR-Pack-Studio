@@ -100,4 +100,5 @@ export const zhCN = {
   standard: '标准', standardSlow: '标准（慢速）', constant: '匀速', plugFast: '快速塞拉', plugSlow: '慢速塞拉',
   doorOutward: '横向推出（米）', doorTravel: '纵向滑动 Z（米）',
   sunAzimuthOffset: '太阳方向偏移',
+  sceneOverlays: '叠加层', carriageFootprint: '车厢底板辅助层',
 } satisfies Record<keyof typeof en, string>
