@@ -32,7 +32,7 @@ export const zhCN = {
   metalness: '金属度', roughness: '粗糙度', opacity: '不透明度', emissiveColor: '自发光颜色', alphaMode: '透明模式', alphaOpaque: '不透明', alphaMask: '裁切', alphaBlend: '透明', alphaCutoff: '裁切阈值', doubleSided: '双面渲染', resetMaterial: '重置材质', noTexture: '无纹理', baseColorMap: '基础颜色', normalMap: '法线贴图', metalnessMap: '金属度贴图', roughnessMap: '粗糙度贴图', emissiveMap: '自发光贴图', occlusionMap: '遮蔽贴图', labNormalMap: 'LabPBR 法线贴图（_n）', labSpecularMap: 'LabPBR 镜面反射贴图（_s）',
   emissiveColorHint: 'Minecraft 中是否显示自发光取决于光影包。LabPBR 导出发光强度，发光颜色取自基础贴图。',
   stageExteriorTranslucent: '外部半透明',
-  mtr4ExteriorTranslucencyFallback: '导出到 MTR 4 时，外部半透明会转换成内部半透明。列车上线后，该部件使用车内照明。',
+  nteExteriorTranslucencyRequiresObj: '导出到 MTR 3 + NTE 时，外部半透明需要使用 OBJ。',
 
   ambientOcclusion: '环境光遮蔽', pixelTextures: '像素化纹理',
   home: '首页', newProject: '新建项目', openProject: '打开项目', recentProjects: '最近打开', allProjects: '所有项目',

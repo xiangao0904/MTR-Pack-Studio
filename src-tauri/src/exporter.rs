@@ -13,6 +13,9 @@ use std::{
     path::Path,
 };
 
+const NTE_EXTERIOR_TRANSLUCENCY_REQUIRES_OBJ: &str =
+    "Exterior translucency requires OBJ export for MTR 3 + NTE.";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportOptions {
@@ -355,21 +358,10 @@ pub fn validate(
                         {
                             errors.push(("transform".into(), error));
                         }
-                        if effective.parts.iter().any(|part| layer.render_stage_for(&part.id) == RenderStage::ExteriorTranslucent) {
-                            if options.target == "mtr4" {
-                                issues.push(ValidationIssue {
-                                    severity: "warning".into(),
-                                    message: "MTR 4 exports Translucent exterior as Translucent interior. The part uses interior lighting in service.".into(),
-                                    train_id: Some(train.id.clone()),
-                                    rail_id: None,
-                                    eye_candy_id: None,
-                                    carriage_id: Some(carriage.id.clone()),
-                                    layer_id: Some(layer.id.clone()),
-                                    field: Some("models.renderStage.mtr4Fallback".into()),
-                                });
-                            } else if native_mtr3 {
-                                errors.push(("models.renderStage".into(), "Exterior translucency requires MTR 3 + NTE with OBJ export. Choose a different stage for this export target.".into()));
-                            }
+                        if native_mtr3
+                            && effective.parts.iter().any(|part| layer.render_stage_for(&part.id).mtr3().is_none())
+                        {
+                            errors.push(("models.renderStage.nteRequiresObj".into(), NTE_EXTERIOR_TRANSLUCENCY_REQUIRES_OBJ.into()));
                         }
                         for part in &effective.parts {
                             if part.positions.is_empty()
@@ -611,7 +603,7 @@ fn build_mtr3_bbmodel(container:&mut Container,train:&TrainDefinition,namespace:
                 crate::bbmodel::shift_model(&mut model,z,height,&identity)?;
                 for part in &document.parts {
                     let(white,black)=if let Some(rule)=layer.part_rules.get(&part.id){rule.expressions()?}else{(white.clone(),black.clone())};
-                    property_parts.push(mtr3_part(safe_name(&part.name),&white,&black,layer.render_stage_for(&part.id)));
+                    property_parts.push(mtr3_part(safe_name(&part.name),&white,&black,layer.render_stage_for(&part.id))?);
                 }
                 let lab=lab.map(|maps|maps.into_iter().map(|b|Ok(image::imageops::resize(&crate::lab_pbr::decode(&b)?,size[0],size[1],image::imageops::FilterType::Nearest))).collect::<Result<Vec<_>,String>>()).transpose()?;
                 chunks.push((model,image,lab,height));width=width.max(size[0]);height+=size[1];
@@ -815,8 +807,8 @@ fn build_mtr3(
                             format!("{base}.obj/{}", part.name),
                             &white,
                             &black,
-                            stage,
-                        ));
+                            if stage == RenderStage::ExteriorTranslucent { RenderStage::Exterior } else { stage },
+                        )?);
                     }
                     combined_parts.extend(document.parts);
                 }
@@ -1214,8 +1206,9 @@ fn mtr4_properties(document: &ModelDocument, layer: &ModelLayer) -> Value {
     let parts:Vec<_>=document.parts.iter().map(|part|json!({"names":[safe_name(&part.name)],"positionDefinitions":["origin"],"condition":"NORMAL","renderStage":layer.render_stage_for(&part.id).mtr4(),"type":"NORMAL","displayXPadding":0,"displayYPadding":0,"displayColorCjk":"FFFFFF","displayColor":"FFFFFF","displayMaxLineHeight":0,"displayCjkSizeRatio":1,"displayPadZeros":0,"displayType":"DESTINATION","displayDefaultText":"","doorXMultiplier":0,"doorZMultiplier":0,"doorAnimationType":"STANDARD","renderFromOpeningDoorTime":0,"renderUntilOpeningDoorTime":0,"renderFromClosingDoorTime":0,"renderUntilClosingDoorTime":0,"flashOffTime":0,"flashOnTime":0})).collect();
     json!({"parts":parts,"modelYOffset":0,"gangwayInnerSideResource":"","gangwayInnerTopResource":"","gangwayInnerBottomResource":"","gangwayOuterSideResource":"","gangwayOuterTopResource":"","gangwayOuterBottomResource":"","gangwayWidth":0,"gangwayHeight":0,"gangwayYOffset":0,"gangwayZOffset":0,"barrierInnerSideResource":"","barrierInnerTopResource":"","barrierInnerBottomResource":"","barrierOuterSideResource":"","barrierOuterTopResource":"","barrierOuterBottomResource":"","barrierWidth":0,"barrierHeight":0,"barrierYOffset":0,"barrierZOffset":0})
 }
-fn mtr3_part(name: String, whitelist: &str, blacklist: &str, stage: crate::domain::RenderStage) -> Value {
-    json!({"name":name,"stage":stage.mtr3(),"mirror":false,"skip_rendering_if_too_far":false,"door_offset":"none","render_condition":"all","positions":[[0,0]],"whitelisted_cars":whitelist,"blacklisted_cars":blacklist})
+fn mtr3_part(name: String, whitelist: &str, blacklist: &str, stage: RenderStage) -> Result<Value, String> {
+    let stage = stage.mtr3().ok_or(NTE_EXTERIOR_TRANSLUCENCY_REQUIRES_OBJ)?;
+    Ok(json!({"name":name,"stage":stage,"mirror":false,"skip_rendering_if_too_far":false,"door_offset":"none","render_condition":"all","positions":[[0,0]],"whitelisted_cars":whitelist,"blacklisted_cars":blacklist}))
 }
 
 fn write_obj(document: &ModelDocument, mtl: &str) -> String {
@@ -1788,47 +1781,68 @@ mod tests {
         let parts = mtr4_properties(&document, &layer)["parts"].as_array().unwrap().clone();
         assert_eq!(parts[0]["renderStage"], "INTERIOR");
         assert_eq!(parts[1]["renderStage"], "INTERIOR_TRANSLUCENT");
-        assert_eq!(mtr3_part("window".into(), "", "", layer.render_stage_for("window"))["stage"], "interior_translucent");
-        assert_eq!(crate::domain::RenderStage::Light.mtr3(), "lights");
-        assert_eq!(crate::domain::RenderStage::AlwaysOnLight.mtr3(), "always_on_lights");
+        assert_eq!(mtr3_part("window".into(), "", "", layer.render_stage_for("window")).unwrap()["stage"], "interior_translucent");
+        assert_eq!(RenderStage::Light.mtr3(), Some("lights"));
+        assert_eq!(RenderStage::AlwaysOnLight.mtr3(), Some("always_on_lights"));
     }
     #[test]
-    fn exterior_translucency_is_encoded_as_an_nte_obj_material_batch() {
+    fn exports_exterior_translucency_in_each_targets_native_format() {
         let mut fixture = Fixture::new();
         fixture.train.carriages[0].body_models[0]
             .part_render_stages.insert("p2".into(), RenderStage::ExteriorTranslucent);
         fixture.save();
-        let path = fixture.root.join("translucent.zip");
-        export(&mut fixture.container, &path, &options("mtr3_nte", "obj")).unwrap();
-        let files = unzip(&path);
-        let (obj_path, obj) = files.iter().find(|(name, _)| name.ends_with(".obj")).unwrap();
-        let obj = std::str::from_utf8(obj).unwrap();
-        let material = obj.lines().filter_map(|line| line.strip_prefix("usemtl "))
-            .find(|name| name.ends_with("#exteriortranslucent")).unwrap();
-        assert!(obj.lines().any(|line| line == "usemtl material_0"));
-        let mtl = std::str::from_utf8(&files[&obj_path.replace(".obj", ".mtl")]).unwrap();
-        assert!(mtl.lines().any(|line| line == format!("newmtl {material}")));
         for format in ["obj", "mqo"] {
             let path = fixture.root.join(format!("translucent-{format}.zip"));
             let report = export(&mut fixture.container, &path, &options("mtr4", format)).unwrap();
-            assert!(report.warnings.iter().any(|issue| {
-                issue.field.as_deref() == Some("models.renderStage.mtr4Fallback")
-            }));
+            assert!(report.warnings.is_empty());
             let stages: Vec<_> = unzip(&path).iter()
                 .filter(|(name, _)| name.contains("/properties/vehicle/") && name.ends_with(".json"))
                 .map(|(_, bytes)| serde_json::from_slice::<Value>(bytes).unwrap())
                 .flat_map(|value| value["parts"].as_array().unwrap().clone())
                 .map(|part| part["renderStage"].as_str().unwrap().to_owned())
                 .collect();
-            assert!(stages.iter().any(|stage| stage == "INTERIOR_TRANSLUCENT"));
+            assert_eq!(stages.iter().filter(|stage| *stage == "EXTERIOR_TRANSLUCENT").count(), 1);
             assert!(stages.iter().any(|stage| stage == "EXTERIOR"));
-            assert!(!stages.iter().any(|stage| stage == "EXTERIOR_TRANSLUCENT"));
+            assert!(!stages.iter().any(|stage| stage == "INTERIOR_TRANSLUCENT"));
         }
 
-        fixture.train.carriages[0].body_models[0].hidden_parts.push("p2".into());
+        let path = fixture.root.join("translucent-nte.zip");
+        let report = export(&mut fixture.container, &path, &options("mtr3_nte", "obj")).unwrap();
+        assert!(report.warnings.is_empty());
+        let files = unzip(&path);
+        let (obj_path, obj) = files.iter().find(|(name, _)| name.ends_with(".obj")).unwrap();
+        let obj = std::str::from_utf8(obj).unwrap();
+        let batches: Vec<_> = obj.lines().filter_map(|line| line.strip_prefix("usemtl "))
+            .filter(|name| name.ends_with("#exteriortranslucent"))
+            .collect();
+        assert_eq!(batches.len(), 1);
+        assert!(obj.lines().any(|line| line == "usemtl material_0"));
+        let mtl = std::str::from_utf8(&files[&obj_path.replace(".obj", ".mtl")]).unwrap();
+        assert!(mtl.lines().any(|line| line.strip_prefix("newmtl ") == Some(batches[0])));
+        let properties = files.iter()
+            .find(|(name, _)| name.contains("/models/vehicle/") && name.ends_with(".json"))
+            .map(|(_, bytes)| serde_json::from_slice::<Value>(bytes).unwrap())
+            .unwrap();
+        assert!(properties["parts"].as_array().unwrap().iter().all(|part| part["stage"] == "exterior"));
+        fixture.finish();
+    }
+
+    #[test]
+    fn nte_exterior_translucency_requires_obj_for_bbmodel_sources() {
+        let mut fixture = Fixture::new();
+        bbmodel_fixture(&mut fixture);
+        fixture.train.carriages[0].body_models[0].render_stage = RenderStage::ExteriorTranslucent;
         fixture.save();
-        let visible = ExportOptions { only_visible: true, ..options("mtr4", "obj") };
-        assert!(validate(&mut fixture.container, &visible).unwrap().is_empty());
+        let native = ExportOptions { bbmodel_format: "bbmodel".into(), ..options("mtr3_nte", "obj") };
+        assert!(validate(&mut fixture.container, &native).unwrap().iter().any(|issue| {
+            issue.severity == "error" && issue.field.as_deref() == Some("models.renderStage.nteRequiresObj")
+        }));
+        let converted = ExportOptions { bbmodel_format: "obj".into(), ..native };
+        let path = fixture.root.join("converted.zip");
+        export(&mut fixture.container, &path, &converted).unwrap();
+        assert!(unzip(&path).iter().any(|(name, bytes)| {
+            name.ends_with(".obj") && String::from_utf8_lossy(bytes).contains("#exteriortranslucent")
+        }));
         fixture.finish();
     }
     #[test]

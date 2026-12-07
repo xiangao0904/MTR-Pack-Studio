@@ -113,8 +113,27 @@ pub struct ModelLayer {
 pub enum RenderStage { #[default] Exterior, ExteriorTranslucent, Interior, InteriorTranslucent, Light, AlwaysOnLight }
 
 impl RenderStage {
-    pub fn mtr4(self) -> &'static str { match self { Self::Exterior => "EXTERIOR", Self::Interior => "INTERIOR", Self::ExteriorTranslucent | Self::InteriorTranslucent => "INTERIOR_TRANSLUCENT", Self::Light => "LIGHT", Self::AlwaysOnLight => "ALWAYS_ON_LIGHT" } }
-    pub fn mtr3(self) -> &'static str { match self { Self::Exterior | Self::ExteriorTranslucent => "exterior", Self::Interior => "interior", Self::InteriorTranslucent => "interior_translucent", Self::Light => "lights", Self::AlwaysOnLight => "always_on_lights" } }
+    pub fn mtr4(self) -> &'static str {
+        match self {
+            Self::Exterior => "EXTERIOR",
+            Self::ExteriorTranslucent => "EXTERIOR_TRANSLUCENT",
+            Self::Interior => "INTERIOR",
+            Self::InteriorTranslucent => "INTERIOR_TRANSLUCENT",
+            Self::Light => "LIGHT",
+            Self::AlwaysOnLight => "ALWAYS_ON_LIGHT",
+        }
+    }
+
+    pub fn mtr3(self) -> Option<&'static str> {
+        match self {
+            Self::Exterior => Some("exterior"),
+            Self::ExteriorTranslucent => None,
+            Self::Interior => Some("interior"),
+            Self::InteriorTranslucent => Some("interior_translucent"),
+            Self::Light => Some("lights"),
+            Self::AlwaysOnLight => Some("always_on_lights"),
+        }
+    }
 }
 
 impl ModelLayer {
