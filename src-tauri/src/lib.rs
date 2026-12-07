@@ -713,12 +713,16 @@ fn import_model_asset_into(container: &mut Container, path: &Path, dependency_ov
         dependencies.push(AssetDependency { name: name.clone(), hash, media_type: media_type(Path::new(&name)).into() });
     }
     for hash in container.index.assets.values().cloned().collect::<Vec<_>>() {
-        let existing: AssetDefinition = serde_json::from_slice(&container.read_blob(&hash)?).map_err(|e| e.to_string())?;
-        if existing.source_hash == source_hash && existing.dependencies == dependencies { return Ok(existing); }
+        let mut existing: AssetDefinition = serde_json::from_slice(&container.read_blob(&hash)?).map_err(|e| e.to_string())?;
+        if existing.source_hash == source_hash && existing.dependencies == dependencies {
+            annotate_asset_obj_groups(&mut existing, &source);
+            return Ok(existing);
+        }
     }
     let document_hash = container.put_blob(&rmp_serde::to_vec_named(&document).map_err(|e| e.to_string())?, "application/vnd.mtrpack.model+msgpack")?;
     let preview_hash = String::new(); let asset_id = Uuid::new_v4().to_string();
     let mut asset = AssetDefinition { id: asset_id.clone(), name: path.file_stem().and_then(|value| value.to_str()).unwrap_or("Model").into(), source_format: model::model_format(path)?, source_hash, document_hash, preview_hash, dependencies, parts: model::summaries(&document), warnings: document.warnings.clone(), legacy_uv_correction: false };
+    annotate_asset_obj_groups(&mut asset, &source);
     let preview = asset_preview(container, &asset, &[])?;
     asset.preview_hash = container.put_blob(&preview, "model/gltf-binary")?;
     let asset_hash = container.put_blob(&serde_json::to_vec(&asset).map_err(|e| e.to_string())?, "application/vnd.mtrpack.asset+json")?; container.index.assets.insert(asset_id.clone(), asset_hash);
@@ -949,7 +953,22 @@ fn get_model_asset(state: State<AppState>, asset_id: String) -> Result<AssetDefi
     let mut active = state.active.lock().map_err(|_| lock_error())?; let session = active.as_mut().ok_or_else(|| "No project is open.".to_string())?;
     let mut asset = read_asset(&mut session.container, &asset_id)?;
     asset.legacy_uv_correction = legacy_uv_correction(&mut session.container, &asset)?;
+    if needs_obj_groups(&asset) {
+        let source = session.container.read_blob(&asset.source_hash)?;
+        annotate_asset_obj_groups(&mut asset, &source);
+    }
     Ok(asset)
+}
+
+fn needs_obj_groups(asset: &AssetDefinition) -> bool {
+    asset.source_format == domain::ModelFormat::Obj
+        && asset.parts.first().is_some_and(|part| part.obj_group.is_none())
+}
+
+fn annotate_asset_obj_groups(asset: &mut AssetDefinition, source: &[u8]) {
+    if needs_obj_groups(asset) {
+        model::annotate_obj_groups(source, &mut asset.parts);
+    }
 }
 
 fn legacy_uv_correction(container: &mut Container, asset: &AssetDefinition) -> Result<bool, String> {

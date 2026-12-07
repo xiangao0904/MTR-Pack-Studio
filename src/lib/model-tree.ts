@@ -1,9 +1,19 @@
-import type { ModelPartSummary } from './projects'
+import type { ModelFormat, ModelPartSummary } from './projects'
 
 export interface PartTreeNode { id: string; name: string; partIds: string[]; children: PartTreeNode[] }
 
 /** Preserve explicit paths; collect repeated name prefixes for flat mesh formats. */
-export function buildPartTree(parts: ModelPartSummary[]): PartTreeNode[] {
+export function buildPartTree(parts: ModelPartSummary[], format?: ModelFormat): PartTreeNode[] {
+  if (format === 'obj') {
+    const groups = new Map<string, PartTreeNode>()
+    for (const part of parts) {
+      const id = part.objGroup ?? part.id
+      const node = groups.get(id)
+      if (node) node.partIds.push(part.id)
+      else groups.set(id, { id, name: part.name, partIds: [part.id], children: [] })
+    }
+    return [...groups.values()]
+  }
   const counts = new Map<string, number>()
   for (const part of parts) { const prefix = part.name.split('_')[0]!; counts.set(prefix, (counts.get(prefix) || 0) + 1) }
   const roots: PartTreeNode[] = []
@@ -21,6 +31,14 @@ export function buildPartTree(parts: ModelPartSummary[]): PartTreeNode[] {
     siblings.push({ id: part.id, name: segments.at(-1) || part.name, partIds: [part.id], children: [] })
   }
   return roots
+}
+
+export function partSelectionIds(parts: ModelPartSummary[] | undefined, partId: string): string[] {
+  if (!partId) return []
+  if (!parts) return [partId]
+  const group = parts.find(part => part.id === partId)?.objGroup
+  if (group === undefined) return [partId]
+  return parts.filter(part => part.objGroup === group).map(part => part.id)
 }
 
 export function flattenPartTree(nodes: PartTreeNode[], collapsed: Set<string>, query = '', depth = 0): (PartTreeNode & { depth: number })[] {

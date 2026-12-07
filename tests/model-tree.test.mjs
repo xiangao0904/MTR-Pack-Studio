@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildPartTree, flattenPartTree } from '../src/lib/model-tree.ts'
+import { buildPartTree, flattenPartTree, partSelectionIds } from '../src/lib/model-tree.ts'
 
 const parts = [
   { id: 'a', name: 'Doors/Left' },
@@ -25,4 +25,19 @@ test('flat names share groups only when a prefix repeats', () => {
   const tree = buildPartTree([{ id: 'a', name: 'Door_L' }, { id: 'b', name: 'Door_R' }, { id: 'c', name: 'Body_Shell' }])
   assert.deepEqual(tree.map(n => n.name), ['Door', 'Body_Shell'])
   assert.deepEqual(tree[0].partIds, ['a', 'b'])
+})
+
+test('OBJ rows follow source groups and target every mesh in the selected object', () => {
+  const parts = [
+    { id: 'body-a', name: 'body', objGroup: 'body-a' },
+    { id: 'body-b', name: 'body', objGroup: 'body-a' },
+    { id: 'body-c', name: 'body', objGroup: 'body-c' },
+    { id: 'left', name: 'Door_L', objGroup: 'left' },
+    { id: 'right', name: 'Door_R', objGroup: 'right' },
+  ]
+  const rows = flattenPartTree(buildPartTree(parts, 'obj'), new Set())
+  assert.deepEqual(rows.map(row => row.name), ['body', 'body', 'Door_L', 'Door_R'])
+  assert.deepEqual(rows.map(row => row.partIds), [['body-a', 'body-b'], ['body-c'], ['left'], ['right']])
+  assert.deepEqual(partSelectionIds(parts, 'body-b'), ['body-a', 'body-b'])
+  assert.deepEqual(partSelectionIds(parts, 'body-c'), ['body-c'])
 })

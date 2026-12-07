@@ -79,7 +79,7 @@ export const zhCN = {
   undo: '撤销', redo: '重做', select: '选择', move: '移动', rotate: '旋转', scale: '缩放', grid: '网格', wireframe: '线框', fitView: '适应视图',
   searchCarriages: '搜索车厢…', add: '添加', moveUp: '上移', moveDown: '下移', duplicate: '复制', delete: '删除',
   modelTree: '模型树', materials: '材质', searchParts: '搜索部件…', visible: '可见', carriage: '车厢', modelLayer: '模型图层', selectModelLayer: '选择一个模型图层以查看其资源。', dependencies: '个依赖项',
-  renderStage: '渲染阶段', inheritRenderStage: '使用模型的渲染阶段', stageExterior: '外部', stageInterior: '内部照明', stageInteriorTranslucent: '半透明内部', stageLight: '车灯', stageAlwaysOnLight: '常亮灯光', vehicleLights: '开启车灯', renderStageHint: '设置模型的渲染阶段，并按需覆盖单个部件的设置。预览中的光照近似游戏效果。',
+  renderStage: '渲染阶段', mixedPartSettings: '混合', inheritRenderStage: '使用模型的渲染阶段', stageExterior: '外部', stageInterior: '内部照明', stageInteriorTranslucent: '半透明内部', stageLight: '车灯', stageAlwaysOnLight: '常亮灯光', vehicleLights: '开启车灯', renderStageHint: '设置模型的渲染阶段，并按需覆盖单个部件的设置。预览中的光照近似游戏效果。',
   modelLayers: '个模型图层', triangles: '个三角面', unitsMetres: '单位：米', forward: '朝前', gridSize: '网格：1 米', train: '列车', selectedCarriage: '所选车厢',
   fieldName: '名称',
   body: '车体模型', frontBogie: '前转向架', rearBogie: '后转向架', import: '导入', addLayer: '添加图层', noModelAssigned: '未分配模型', flipV: '翻转 V 轴', materialBindings: '材质绑定', mtr3Short: 'MTR 3',
@@ -89,6 +89,6 @@ export const zhCN = {
   advancedPlacementHint: '高级筛选遵循 MTR 的优先级：精确位置优先于周期匹配，优先级相同时白名单优先。将黑名单设为 %1 即可仅显示白名单中的位置。', browserDemoModels: '请使用桌面应用导入自己的模型文件。当前预览可使用默认轨道。',
   noCarriage: '所选车厢已不存在。', missingModel: '找不到此模型素材。',
   modelsShort: '模型', placementShort: '布置', renderMode: '渲染模式', renderStudio: '工作室', renderMaterial: '材质预览', viewportSettings: '视口设置', cloudCover: '云量', skyHaze: '大气雾霾', lightSize: '光源角尺寸', indirectIntensity: '局部间接光照', shadowQuality: '阴影质量', qualityStandard: '标准', qualityHigh: '高', lightAzimuth: '光照方向', lightElevation: '光照仰角', timeOfDay: '时间', lightIntensity: '光照强度', environmentIntensity: '环境光', ground: '地面', resetViewportSettings: '重置预览设置', studioModeHint: '使用固定的工作室光照查看原始纹理和 PBR 材质。', materialModeHint: '查看材质、反射和实时阴影。', minecraftModeHint: '全天候天空光照、方块云和柔和阴影。', renderMinecraft: 'Minecraft 环境', minecraftScale: '1 方块 = 1 米', minecraftPreviewHint: '使用一米高的草方块和 Minecraft 风格的全天光照预览。光照近似游戏效果，资源包和着色器可能带来视觉差异。',
-  expand: '展开', collapse: '折叠', toggleVisibility: '切换可见性：', group: '组', mesh: '网格体', onlyExportVisible: '仅导出可见项', onlyExportVisibleHint: '排除隐藏的模型图层和部件。默认导出全部内容。', visibilityHint: '可见性会随项目保存。启用「仅导出可见项」即可在导出时排除隐藏项。',
+  expand: '展开', collapse: '折叠', toggleVisibility: '切换可见性：', group: '组', modelObject: '对象', mesh: '网格体', onlyExportVisible: '仅导出可见项', onlyExportVisibleHint: '排除隐藏的模型图层和部件。默认导出全部内容。', visibilityHint: '可见性会随项目保存。启用「仅导出可见项」即可在导出时排除隐藏项。',
   perspective: '透视', front: '前视', viewBack: '后视', left: '左视', right: '右视', top: '顶视', transform: '变换', translation: '位置（米）', rotation: '旋转（°）', resetTransform: '重置变换', selectTransformTarget: '请选择要变换的模型图层或部件。', modelFile: '模型文件', showConsist: '编组面板',
 } satisfies Record<keyof typeof en, string>

@@ -6,6 +6,7 @@ import type { PreviewLayer } from './ModelViewport.vue'
 import LoadingProgress from './LoadingProgress.vue'
 const ModelViewport = defineAsyncComponent(() => import('./ModelViewport.vue'))
 import ModelHierarchy from './ModelHierarchy.vue'
+import { partSelectionIds } from '../lib/model-tree'
 import MaterialEditor from './MaterialEditor.vue'
 import ViewportModeControls from './ViewportModeControls.vue'
 import { defaultViewportSettings, type PreviewRenderMode } from '../lib/viewport-settings'
@@ -35,25 +36,49 @@ let operation: Promise<void> | undefined
 const legacyModels = computed(() => (eyeCandy.value?.models.length || 0) > 1)
 const selected = computed(() => eyeCandy.value?.models.find(layer => layer.id === selectedLayerId.value))
 const asset = computed(() => selected.value ? assets.value[selected.value.assetId] : undefined)
+const selectedPartIds = computed(() => partSelectionIds(asset.value?.parts, selectedPartId.value))
 const previewLayers = computed<PreviewLayer[]>(() => (eyeCandy.value?.models || []).map(layer => ({ key:layer.id, carriageId:eyeCandy.value!.id, layerId:layer.id, assetId:layer.assetId, visible:layer.visible, z:0, reversed:false, bogieOffset:0, flipV:layer.flipTextureV, legacyUvCorrection:assets.value[layer.assetId]?.legacyUvCorrection, bindings:layer.materialBindings, hiddenParts:layer.hiddenParts||[], transform:layer.transform, partTransforms:layer.partTransforms, renderStage:layer.renderStage, partRenderStages:layer.partRenderStages })))
 const history = new EditorHistory<EyeCandyDefinition>({normalize: document => ({...document,revision:0})})
 const historyTick = ref(0)
 const canUndo = computed(() => { void historyTick.value; return !!eyeCandy.value && !legacyModels.value && (history.canUndo || history.hasChanges(eyeCandy.value)) })
 const canRedo = computed(() => { void historyTick.value; return !!eyeCandy.value && !legacyModels.value && history.canRedo && !history.hasChanges(eyeCandy.value) })
 const identityTransform = (): ModelTransform => ({translation:[0,0,0],rotation:[0,0,0],scale:[1,1,1]})
-const targetTransform = computed(() => selectedPartId.value ? selected.value?.partTransforms?.[selectedPartId.value] : selected.value?.transform)
 const axes = ['axisX','axisY','axisZ'] as const
-function transformValue(field: keyof ModelTransform, index: number) { const value = (targetTransform.value || identityTransform())[field][index]!; return field === 'rotation' ? Math.round(value * 180 / Math.PI * 10000) / 10000 : value }
+function transformValue(field: keyof ModelTransform, index: number) {
+  const layer = selected.value
+  const transforms = selectedPartId.value
+    ? selectedPartIds.value.map(id => layer?.partTransforms?.[id])
+    : [layer?.transform]
+  const fallback = identityTransform()[field][index]!
+  const values = new Set(transforms.map(transform => transform?.[field][index] ?? fallback))
+  if (values.size > 1) return ''
+  const value = values.values().next().value ?? fallback
+  return field === 'rotation' ? Math.round(value * 180 / Math.PI * 10000) / 10000 : value
+}
 function changeTransform(field: keyof ModelTransform, index: number, event: Event) {
   const value = (event.target as HTMLInputElement).valueAsNumber
   if (!selected.value || !Number.isFinite(value) || (field === 'scale' && value <= 0)) return
   const layer = selected.value
-  if (selectedPartId.value) { layer.partTransforms ||= {}; layer.partTransforms[selectedPartId.value] ||= identityTransform() }
-  else layer.transform ||= identityTransform()
-  const target = selectedPartId.value ? layer.partTransforms![selectedPartId.value]! : layer.transform!
-  target[field][index] = field === 'rotation' ? value * Math.PI / 180 : value
+  const coordinate = field === 'rotation' ? value * Math.PI / 180 : value
+  if (selectedPartId.value) {
+    const transforms = layer.partTransforms ||= {}
+    for (const id of selectedPartIds.value) {
+      const transform = transforms[id] ||= identityTransform()
+      transform[field][index] = coordinate
+    }
+  } else {
+    const transform = layer.transform ||= identityTransform()
+    transform[field][index] = coordinate
+  }
 }
-function resetTransform() { modify(() => { if (!selected.value) return; if (selectedPartId.value) delete selected.value.partTransforms?.[selectedPartId.value]; else selected.value.transform = identityTransform() }) }
+function resetTransform() {
+  modify(() => {
+    if (!selected.value) return
+    if (selectedPartId.value) {
+      for (const id of selectedPartIds.value) delete selected.value.partTransforms?.[id]
+    } else selected.value.transform = identityTransform()
+  })
+}
 async function travelHistory(direction: 'undo'|'redo') {
   if (!eyeCandy.value || busy.value || legacyModels.value) return
   perform(async () => {
@@ -157,7 +182,7 @@ defineExpose({flush,focusIssue})
       <header class="eyeCandy-toolbar"><button @click="back"><ArrowLeft :size="16"/>{{ t('decorativeObjects') }}</button><button @click="viewport?.fitView()"><Maximize :size="16"/>{{ t('fitView') }}</button><button :disabled="busy||!canUndo" :title="t('undo')" @click="travelHistory('undo')"><Undo2 :size="16"/></button><button :disabled="busy||!canRedo" :title="t('redo')" @click="travelHistory('redo')"><Redo2 :size="16"/></button><ViewportModeControls v-model:mode="mode" v-model:settings="settings[mode]" v-model:show-grid="grid" v-model:wireframe="wireframe"/><button class="export" @click="emit('export')"><Upload :size="16"/>{{ t('exportPack') }}</button></header>
       <div class="eyeCandy-layout">
         <aside><h2>{{ t('eyeCandyModel') }}</h2><button :disabled="busy" @click="importModel"><Upload :size="15"/>{{ t(selected ? 'replaceModel' : 'import') }}</button><button :disabled="busy" @click="chooseModel">{{ t('chooseFromLibrary') }}</button><div class="layer-list"><button v-for="layer in eyeCandy.models" :key="layer.id" :class="{active:selectedLayerId===layer.id}" @click="select(layer.id)"><component :is="layer.visible?Eye:EyeOff" :size="15"/><span>{{ layer.name }}</span></button></div></aside>
-        <main><div class="eyeCandy-viewport"><ModelViewport ref="viewport" :assets="previewLayers" :guides="[]" :ground-height="0" :selected-layer="selectedLayerId" :selected-part="selectedPartId" :selected-instance-key="selectedInstanceKey || selectedLayerId" :render-mode="mode" :settings="settings[mode]" :show-grid="grid" :wireframe="wireframe" @select="select($event.layerId,$event.partId,$event.instanceKey)" @clear-selection="selectedPartId=''" @error="emit('error',$event)" @progress="viewportReady=false" @ready="viewportReady=true"/><div v-if="!viewportReady" class="eyeCandy-preview-loading"><LoadingProgress :label="t('loadingPreview')" /></div><p v-if="!eyeCandy.models.length" class="eyeCandy-empty">{{ t('eyeCandyEmpty') }}</p></div><div class="eyeCandy-tree"><input v-model="query" :placeholder="t('searchParts')"/><ModelHierarchy :storage-key="`eyeCandy-tree:${eyeCandy.id}`" :name="eyeCandy.name" :root-label="t('eyeCandy')" :layers="eyeCandy.models" :assets="assets" :query="query" :selected-layer="selectedLayerId" :selected-part="selectedPartId" @select="select" @visibility="visibility"/></div></main>
+        <main><div class="eyeCandy-viewport"><ModelViewport ref="viewport" :assets="previewLayers" :guides="[]" :ground-height="0" :selected-layer="selectedLayerId" :selected-part-ids="selectedPartIds" :selected-instance-key="selectedInstanceKey || selectedLayerId" :render-mode="mode" :settings="settings[mode]" :show-grid="grid" :wireframe="wireframe" @select="select($event.layerId,$event.partId,$event.instanceKey)" @clear-selection="selectedPartId=''" @error="emit('error',$event)" @progress="viewportReady=false" @ready="viewportReady=true"/><div v-if="!viewportReady" class="eyeCandy-preview-loading"><LoadingProgress :label="t('loadingPreview')" /></div><p v-if="!eyeCandy.models.length" class="eyeCandy-empty">{{ t('eyeCandyEmpty') }}</p></div><div class="eyeCandy-tree"><input v-model="query" :placeholder="t('searchParts')"/><ModelHierarchy :storage-key="`eyeCandy-tree:${eyeCandy.id}`" :name="eyeCandy.name" :root-label="t('eyeCandy')" :layers="eyeCandy.models" :assets="assets" :query="query" :selected-layer="selectedLayerId" :selected-part="selectedPartId" @select="select" @visibility="visibility"/></div></main>
         <aside class="eyeCandy-inspector"><fieldset :disabled="busy || legacyModels"><h2>{{ t('general') }}</h2><label>{{ t('eyeCandyName') }}<input v-model="eyeCandy.name" data-field="name" maxlength="80"/></label><label>{{ t('exportId') }}<input v-model="eyeCandy.exportId" data-field="exportId" pattern="[a-z0-9_.-]+"/></label><label>{{ t('description') }}<textarea v-model="eyeCandy.description" rows="3"/></label><label>{{ t('color') }}<input v-model="eyeCandy.color" data-field="color" pattern="[a-fA-F0-9]{6}" maxlength="6"/><small>{{ t('eyeCandyColorHint') }}</small></label>
         <template v-if="selected"><h2>{{ t('modelLayer') }}</h2><label>{{ t('fieldName') }}<input v-model="selected.name"/></label><label class="check"><input v-model="selected.visible" type="checkbox"/>{{ t('visible') }}</label><label class="check"><input v-model="selected.flipTextureV" type="checkbox"/>{{ t('flipV') }}</label><section class="transform-controls"><h2>{{ t('transform') }} · {{ selectedPartId ? t('selectedPart') : t('selectedLayer') }}</h2><p>{{ t('eyeCandyTransformHint') }}</p><div v-for="field in (['translation','rotation','scale'] as const)" :key="field"><span>{{ t(field === 'scale' ? 'scaleRatio' : field) }}</span><div class="transform-axes"><label v-for="(axis,index) in axes" :key="axis">{{ t(axis) }}<input :value="transformValue(field,index)" :data-field="field" type="number" :min="field === 'scale' ? 0.001 : undefined" :step="field === 'rotation' ? 1 : 0.01" @input="changeTransform(field,index,$event)"/></label></div></div><button @click="resetTransform">{{ t('resetTransform') }}</button></section><p v-for="warning in asset?.warnings" :key="warning" class="warning">{{ warning }}</p><MaterialEditor v-for="material in asset?.materials" :key="material.id" :material="material" :binding="selected.materialBindings.find(item=>item.materialId===material.id)" @change="materialChanged(material.id,$event)" @texture="importTexture(material.id,$event)" @pick="pickTexture(material.id,$event)" @reset="selected.materialBindings=selected.materialBindings.filter(item=>item.materialId!==material.id)"/></template></fieldset></aside>
       </div>

@@ -12,10 +12,13 @@ watch(() => props.storageKey, key => { try { collapsed.value = new Set(JSON.pars
 function toggle(id: string) { const next = new Set(collapsed.value); next.has(id) ? next.delete(id) : next.add(id); collapsed.value = next; localStorage.setItem(props.storageKey, JSON.stringify([...next])) }
 const rootOpen = computed(() => !!props.query.trim() || !collapsed.value.has('root'))
 function layerOpen(layer: ModelLayer) { return !!props.query.trim() || !collapsed.value.has(layer.id) }
+function tree(layer: ModelLayer) {
+  const asset = props.assets[layer.assetId]
+  return buildPartTree(asset?.parts || [], asset?.sourceFormat)
+}
 function rows(layer: ModelLayer) {
-  const nodes = buildPartTree(props.assets[layer.assetId]?.parts || [])
   const local = new Set([...collapsed.value].filter(key => key.startsWith(`${layer.id}:`)).map(key => key.slice(layer.id.length + 1)))
-  return flattenPartTree(nodes, local, layer.name.toLowerCase().includes(props.query.toLowerCase()) ? '' : props.query)
+  return flattenPartTree(tree(layer), local, layer.name.toLowerCase().includes(props.query.toLowerCase()) ? '' : props.query)
 }
 const visibleLayers = computed(() => props.layers.filter(layer => !props.query.trim() || layer.name.toLowerCase().includes(props.query.toLowerCase()) || rows(layer).length))
 function shown(layer: ModelLayer, ids?: string[]) { return layer.visible && (!ids || ids.some(id => !(layer.hiddenParts || []).includes(id))) }
@@ -25,7 +28,7 @@ function revealSelection() {
   const next = new Set(collapsed.value); next.delete('root'); next.delete(props.selectedLayer)
   const layer = props.layers.find(layer => layer.id === props.selectedLayer)
   const visit = (nodes: ReturnType<typeof buildPartTree>) => { for (const node of nodes) if (node.children.length && node.partIds.includes(props.selectedPart)) { next.delete(`${props.selectedLayer}:${node.id}`); visit(node.children) } }
-  if (layer && props.selectedPart) visit(buildPartTree(props.assets[layer.assetId]?.parts || []))
+  if (layer && props.selectedPart) visit(tree(layer))
   collapsed.value = next
 }
 watch(() => [props.selectedLayer, props.selectedPart], revealSelection)
@@ -44,9 +47,9 @@ watch(() => [props.selectedLayer, props.selectedPart], revealSelection)
           <small>{{ t('modelLayer') }}</small><button class="eye" :aria-label="`${t('toggleVisibility')} ${layer.name}`" :aria-pressed="layer.visible" @click="emit('visibility',layer.id)"><component :is="layer.visible ? Eye : EyeOff" :size="15" /></button>
         </div>
         <Transition name="tree-expand"><div v-if="layerOpen(layer)" role="group" class="tree-branch"><TransitionGroup name="tree-nodes" tag="div" :css="!query.trim()">
-          <div v-for="node in rows(layer)" :key="node.id" :class="['tree-row',{active:selectedLayer===layer.id && selectedPart===node.id,muted:!shown(layer,node.partIds)}]" role="treeitem" :aria-expanded="node.children.length ? (!!query.trim() || !collapsed.has(`${layer.id}:${node.id}`)) : undefined">
+          <div v-for="node in rows(layer)" :key="node.id" :class="['tree-row',{active:selectedLayer===layer.id && !node.children.length && node.partIds.includes(selectedPart),muted:!shown(layer,node.partIds)}]" role="treeitem" :aria-expanded="node.children.length ? (!!query.trim() || !collapsed.has(`${layer.id}:${node.id}`)) : undefined">
             <span class="node-name" :style="{paddingLeft:`${32+node.depth*16}px`}"><button v-if="node.children.length" class="disclosure" :aria-label="`${collapsed.has(`${layer.id}:${node.id}`) ? t('expand') : t('collapse')} ${node.name}`" @click="toggle(`${layer.id}:${node.id}`)"><component :is="collapsed.has(`${layer.id}:${node.id}`) && !query ? ChevronRight : ChevronDown" :size="14" /></button><span v-else class="leaf-spacer" /><button class="node-select" @click="node.children.length ? toggle(`${layer.id}:${node.id}`) : emit('select',layer.id,node.id)"><component :is="node.children.length ? Folder : Box" :size="14" />{{ node.name }}</button></span>
-            <small>{{ node.children.length ? t('group') : t('mesh') }}</small><button :class="['eye',{mixed:mixed(layer,node.partIds)}]" :aria-label="`${t('toggleVisibility')} ${node.name}`" :aria-pressed="shown(layer,node.partIds)" :title="t('visibilityHint')" @click="emit('visibility',layer.id,node.partIds)"><component :is="shown(layer,node.partIds) ? Eye : EyeOff" :size="15" /></button>
+            <small>{{ node.children.length ? t('group') : assets[layer.assetId]?.sourceFormat === 'obj' ? t('modelObject') : t('mesh') }}</small><button :class="['eye',{mixed:mixed(layer,node.partIds)}]" :aria-label="`${t('toggleVisibility')} ${node.name}`" :aria-pressed="shown(layer,node.partIds)" :title="t('visibilityHint')" @click="emit('visibility',layer.id,node.partIds)"><component :is="shown(layer,node.partIds) ? Eye : EyeOff" :size="15" /></button>
           </div>
         </TransitionGroup></div></Transition>
       </template>

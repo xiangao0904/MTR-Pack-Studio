@@ -21,7 +21,7 @@ export interface TrainDefinition { id: string; revision: number; exportId: strin
 export interface RailDefinition { id: string; revision: number; exportId: string; name: string; description: string; repeatInterval: number; models: ModelLayer[] }
 export interface EyeCandyDefinition { id: string; revision: number; exportId: string; name: string; description: string; color: string; models: ModelLayer[] }
 export type ModelFormat = 'obj' | 'fbx' | 'mqo' | 'bbmodel'
-export interface ModelPartSummary { id: string; name: string; triangleCount: number }
+export interface ModelPartSummary { id: string; name: string; triangleCount: number; objGroup?: string }
 export interface ModelMaterial { id: string; name: string; color: [number, number, number, number]; texture?: string; properties?: MaterialProperties }
 export interface AssetDefinition { materials: ModelMaterial[]; id: string; name: string; sourceFormat: ModelFormat; sourceHash: string; documentHash: string; previewHash: string; dependencies: { name: string; hash: string; mediaType: string }[]; parts: ModelPartSummary[]; warnings: string[]; legacyUvCorrection?: boolean }
 export interface ModelCatalogItem { id: string; name: string; sourceFormat: ModelFormat; partCount: number; triangleCount: number; thumbnailHash?: string; references: string[] }

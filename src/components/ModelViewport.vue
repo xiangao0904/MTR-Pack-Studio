@@ -20,7 +20,7 @@ import { PreviewModelCache } from '../lib/preview-model-cache'
 export interface PreviewTransform { translation: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number] }
 export interface PreviewLayer { transform?: PreviewTransform; partTransforms?: Record<string, PreviewTransform>; renderStage?: RenderStage; partRenderStages?: Record<string,RenderStage>; key: string; assetId: string; layerId: string; carriageId: string; visible: boolean; z: number; reversed: boolean; bogieOffset: number; flipV: boolean; legacyUvCorrection?: boolean; hiddenParts: string[]; bindings: MaterialBinding[] }
 export interface PreviewGuide { key: string; length: number; width: number; z: number; reversed: boolean }
-const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; selectedPart?: string; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string }>(), { builtInRailId: '', showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
+const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; selectedPartIds?: string[]; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string }>(), { builtInRailId: '', showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
 const emit = defineEmits<{ select: [selection: { partId: string; layerId: string; carriageId: string; instanceKey?: string }]; clearSelection: []; error: [message: string]; thumbnail: [carriageId: string, signature: string, bytes: Uint8Array]; progress: [completed: number, total: number]; ready: [] }>()
 const host = ref<HTMLDivElement>()
 const modeTransitionKey = ref(0)
@@ -682,15 +682,20 @@ function updateAdaptiveWireframe() {
   })
 }
 function updateWireframe() { const settings=normalizeViewportSettings(props.renderMode,props.settings);pipeline?.setIndirect(props.wireframe?0:settings.indirectIntensity*(props.renderMode==='minecraft'?minecraftAtmosphere(settings).illumination:1));pipeline?.clearMaterials();pipeline?.setAO(props.settings?.ambientOcclusion !== false && !props.wireframe); if(renderer)renderer.shadowMap.needsUpdate=true;applyWireframeMaterials() }
-function findSelectedObject(): THREE.Object3D | undefined {
-  if (!props.selectedLayer) return
-  let match: THREE.Object3D | undefined
+function findSelectedObjects(): THREE.Object3D[] {
+  const matches: THREE.Object3D[] = []
+  if (!props.selectedLayer) return matches
+  const partIds = new Set(props.selectedPartIds)
+  let instanceKey = props.selectedInstanceKey
   content?.traverseVisible(object => {
-    if (match || object.userData.layerId !== props.selectedLayer) return
-    if (props.selectedInstanceKey && object.userData.instanceKey !== props.selectedInstanceKey) return
-    if (props.selectedPart ? object.userData.partId === props.selectedPart : object.userData.isLayerRoot) match = object
+    if (object.userData.layerId !== props.selectedLayer) return
+    if (instanceKey && object.userData.instanceKey !== instanceKey) return
+    const selected = partIds.size ? partIds.has(object.userData.partId) : object.userData.isLayerRoot
+    if (!selected) return
+    instanceKey ||= object.userData.instanceKey
+    matches.push(object)
   })
-  return match
+  return matches
 }
 
 function updateSelection() {
@@ -700,16 +705,18 @@ function updateSelection() {
     disposeObject(selection)
     selection = undefined
   }
-  const selectedObject = findSelectedObject()
-  if (selectedObject) {
+  const selectedObjects = findSelectedObjects()
+  if (selectedObjects.length) {
     const bounds = new THREE.Box3()
     const meshBounds = new THREE.Box3()
-    selectedObject.updateWorldMatrix(true, true)
-    selectedObject.traverseVisible(object => {
-      if (!(object instanceof THREE.Mesh)) return
-      if (!object.geometry.boundingBox) object.geometry.computeBoundingBox()
-      if (object.geometry.boundingBox) bounds.union(meshBounds.copy(object.geometry.boundingBox).applyMatrix4(object.matrixWorld))
-    })
+    for (const selectedObject of selectedObjects) {
+      selectedObject.updateWorldMatrix(true, true)
+      selectedObject.traverseVisible(object => {
+        if (!(object instanceof THREE.Mesh)) return
+        if (!object.geometry.boundingBox) object.geometry.computeBoundingBox()
+        if (object.geometry.boundingBox) bounds.union(meshBounds.copy(object.geometry.boundingBox).applyMatrix4(object.matrixWorld))
+      })
+    }
     if (!bounds.isEmpty()) {
       selection = new THREE.Box3Helper(bounds, 0xe0e3e9)
       scene.add(selection)
@@ -768,7 +775,7 @@ watch(()=>[props.thumbnailCarriageId,props.thumbnailModelSignature,props.thumbna
 watch(()=>JSON.stringify(props.guides),()=>{rebuildGuides();void rebuildRails()})
 watch(()=>[props.showRails,JSON.stringify(props.previewRail),props.builtInRailId],()=>void rebuildRails())
 watch(()=>props.groundHeight,updateEnvironment)
-watch(()=>[props.selectedPart,props.selectedLayer,props.selectedInstanceKey],updateSelection)
+watch(()=>[props.selectedPartIds,props.selectedLayer,props.selectedInstanceKey],updateSelection)
 watch(()=>props.cameraView,changeCamera)
 watch(()=>props.showGrid, value => {
   if (grid) grid.visible = value

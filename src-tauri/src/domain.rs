@@ -226,7 +226,13 @@ pub struct AssetDependency { pub name: String, pub hash: String, pub media_type:
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct ModelPartSummary { pub id: String, pub name: String, pub triangle_count: usize }
+pub struct ModelPartSummary {
+    pub id: String,
+    pub name: String,
+    pub triangle_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obj_group: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

@@ -106,7 +106,66 @@ fn finish_document(mut document: ModelDocument) -> Result<ModelDocument, String>
 }
 
 pub fn summaries(document: &ModelDocument) -> Vec<ModelPartSummary> {
-    document.parts.iter().map(|part| ModelPartSummary { id: part.id.clone(), name: part.name.clone(), triangle_count: part.indices.len() / 3 }).collect()
+    document.parts.iter().map(|part| ModelPartSummary {
+        id: part.id.clone(),
+        name: part.name.clone(),
+        triangle_count: part.indices.len() / 3,
+        obj_group: None,
+    }).collect()
+}
+
+pub fn annotate_obj_groups(source: &[u8], parts: &mut [ModelPartSummary]) {
+    let Ok(source) = std::str::from_utf8(source) else { return };
+    let mut groups = Vec::new();
+    let mut name = "unnamed_object";
+    let mut triangles = 0;
+    // tobj ends the current mesh at an o/g declaration and at a material switch.
+    // Count triangles per source group so material runs can retain their original IDs.
+    for line in source.lines() {
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("o" | "g") => {
+                if triangles > 0 {
+                    groups.push((name, triangles));
+                    triangles = 0;
+                }
+                let first_character = line.chars().next().map_or(0, char::len_utf8);
+                let declaration = line[first_character..].trim();
+                name = if declaration.is_empty() { "unnamed_object" } else { declaration };
+            }
+            Some("f" | "l") => triangles += words.count().saturating_sub(2).max(1),
+            _ => {}
+        }
+    }
+    if triangles > 0 {
+        groups.push((name, triangles));
+    }
+
+    let mut first = 0;
+    let mut ranges = Vec::new();
+    for (name, triangles) in groups {
+        let mut end = first;
+        let mut remaining = triangles;
+        while remaining > 0 {
+            let Some(part) = parts.get(end) else { return };
+            if part.name != name || part.triangle_count == 0 || part.triangle_count > remaining {
+                return;
+            }
+            remaining -= part.triangle_count;
+            end += 1;
+        }
+        ranges.push(first..end);
+        first = end;
+    }
+    if first != parts.len() {
+        return;
+    }
+    for range in ranges {
+        let id = parts[range.start].id.clone();
+        for part in &mut parts[range] {
+            part.obj_group = Some(id.clone());
+        }
+    }
 }
 
 pub fn referenced_files(path: &Path, overrides: &BTreeMap<String, String>) -> Result<Vec<PathBuf>, String> {
@@ -422,6 +481,27 @@ mod tests {
         let root=std::env::temp_dir().join(format!("mtr-model-{}",uuid::Uuid::new_v4()));std::fs::create_dir_all(&root).unwrap();
         let obj=root.join("test.obj");std::fs::write(&obj,"o shell\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();let parsed=parse(&obj,&BTreeMap::new()).unwrap();assert_eq!(parsed.parts[0].indices.len(),3);
         let mqo=root.join("test.mqo");std::fs::write(&mqo,"Metasequoia Document\nFormat Text Ver 1.0\nObject \"shell\" {\n vertex 3 {\n0 0 0\n1 0 0\n0 1 0\n}\n face 1 {\n3 V(0 1 2)\n}\n}\nEof\n").unwrap();let parsed=parse(&mqo,&BTreeMap::new()).unwrap();assert_eq!(parsed.parts[0].indices.len(),3);std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn obj_groups_follow_source_boundaries_and_keep_material_run_ids() {
+        let root = std::env::temp_dir().join(format!("mtr-model-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let obj = root.join("model.obj");
+        fs::write(root.join("model.mtl"), "newmtl paint\nKd 1 0 0\nnewmtl glass\nKd 0 0 1\n").unwrap();
+        let source = b"mtllib model.mtl\no body\ng body\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nusemtl paint\nf 1 2 3 4\nusemtl glass\nf 1 2 3\nusemtl paint\nf 1 3 4\no body\nf 1 2 4\ng Door_L\nf 2 3 4\n";
+        fs::write(&obj, source).unwrap();
+
+        let document = parse(&obj, &BTreeMap::new()).unwrap();
+        let mut parts = summaries(&document);
+        let original_ids: Vec<_> = parts.iter().map(|part| part.id.clone()).collect();
+        annotate_obj_groups(source, &mut parts);
+
+        assert_eq!(parts.len(), 5);
+        assert!(parts.iter().map(|part| &part.id).eq(&original_ids));
+        let object_ids: Vec<_> = parts.iter().map(|part| part.obj_group.as_deref()).collect();
+        assert_eq!(object_ids, [0, 0, 0, 3, 4].map(|index| Some(original_ids[index].as_str())));
+        assert_eq!(document.parts.iter().map(|part| part.material).collect::<Vec<_>>(), [Some(0), Some(1), Some(0), Some(0), Some(0)]);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test] fn dependency_analysis_does_not_parse_geometry() {
         let root=std::env::temp_dir().join(format!("mtr-analysis-{}",uuid::Uuid::new_v4()));std::fs::create_dir_all(&root).unwrap();
