@@ -241,6 +241,15 @@ fn list_recent_projects(app: AppHandle) -> Result<Vec<ProjectSummary>, String> {
 }
 
 #[tauri::command]
+fn reveal_project_in_file_manager(path: String) -> Result<(), String> {
+    let project = Path::new(&path);
+    if !is_project_path(project) || !project.is_file() {
+        return Err("Project file is missing.".into());
+    }
+    tauri_plugin_opener::reveal_item_in_dir(project).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn remove_recent_project(app: AppHandle, path: String) -> Result<(), String> {
     let mut recent = read_recent(&app)?;
     recent.retain(|item| !paths_equal(Path::new(&item.path), Path::new(&path)));
@@ -1140,6 +1149,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             list_recent_projects,
+            reveal_project_in_file_manager,
             remove_recent_project,
             create_project,
             open_project,

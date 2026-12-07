@@ -87,6 +87,10 @@ export async function removeRecentProject(path: string): Promise<void> {
   localStorage.setItem(recentKey, JSON.stringify(browserProjects().filter(project => project.path !== path)))
 }
 
+export async function revealProjectInFileManager(path: string): Promise<void> {
+  await invoke('reveal_project_in_file_manager', { path })
+}
+
 export async function getProject(path: string): Promise<ProjectData> {
   browserActivePath = path
   if (inTauri()) {

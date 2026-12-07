@@ -41,6 +41,7 @@ export const zhCN = {
   empty: '暂无最近打开的项目', emptyHint: '创建新项目或打开已有项目以开始。', noMatches: '没有匹配的项目',
   drop: '打开项目文件', dropHint: '选择 MTR Pack Studio 的 .mtrpack 文件', tip: '每个项目都保存在一个可移植的 .mtrpack 文件中。',
   create: '创建项目', cancel: '取消', remove: '从最近打开列表中移除',
+  revealProject: '在文件管理器中显示', revealProjectFailed: '无法在文件管理器中显示项目文件。',
   back: '返回首页', trains: '列车', coming: '列车编辑功能将在后续版本提供。你的项目已就绪。',
   settings: '设置', help: '帮助', helpLater: '帮助将在后续版本提供。',
   language: '界面语言', languageHint: '选择应用中使用的语言。',

@@ -39,6 +39,7 @@ export const en = {
   empty: 'No recent projects yet', emptyHint: 'Create a project or open an existing folder to get started.', noMatches: 'No matching projects',
   drop: 'Open a project file', dropHint: 'Choose an MTR Pack Studio .mtrpack file', tip: 'Tip: Each project is stored in one portable .mtrpack file.',
   create: 'Create Project', cancel: 'Cancel', remove: 'Remove from recent',
+  revealProject: 'Show in File Manager', revealProjectFailed: 'Could not show the project file in the file manager.',
   back: 'Back to Home', trains: 'Trains', coming: 'Train editing is the next milestone. Your project is ready to use.',
   settings: 'Settings', help: 'Help', helpLater: 'Help is coming in a future release.',
   language: 'Interface language', languageHint: 'Choose the language used throughout the app.',
