@@ -138,6 +138,8 @@ async function submitExport() {
 function exportIssueMessage(issue: ValidationIssue) {
   switch (issue.field) {
     case 'models.renderStage.nteRequiresObj': return t('nteExteriorTranslucencyRequiresObj')
+    case 'models.doorAnimations.mtr3BaseAnimation': return t('mtr3DoorBaseAnimation')
+    case 'models.doorAnimations.mtr3SharedTravel': return t('mtr3DoorSharedTravel')
     default: return issue.message
   }
 }

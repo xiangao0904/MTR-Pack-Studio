@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { t } from '../i18n'
 import { bindPreviewTextures, packMetallicRoughness } from './preview-glb'
+import type { DoorAnimation } from './door-preview'
 
 export interface ProjectSummary { name: string; path: string; lastOpened: number }
 export interface ContentIdentity { id: string; kind: string }
@@ -15,7 +16,7 @@ export interface MaterialProperties { metalness?: number | null; labReflectance?
 export interface MaterialBinding { materialId: string; textureAssetId?: string; properties?: MaterialProperties }
 export interface ModelTransform { translation: [number,number,number]; rotation: [number,number,number]; scale: [number,number,number] }
 export type RenderStage = 'EXTERIOR' | 'EXTERIOR_TRANSLUCENT' | 'INTERIOR' | 'INTERIOR_TRANSLUCENT' | 'LIGHT' | 'ALWAYS_ON_LIGHT'
-export interface ModelLayer { id: string; name: string; assetId: string; flipTextureV: boolean; visible: boolean; materialBindings: MaterialBinding[]; partRules: Record<string, CarPlacementRule>; hiddenParts?: string[]; transform?: ModelTransform; partTransforms?: Record<string,ModelTransform>; renderStage?: RenderStage; partRenderStages?: Record<string, RenderStage> }
+export interface ModelLayer { id: string; name: string; assetId: string; flipTextureV: boolean; visible: boolean; materialBindings: MaterialBinding[]; partRules: Record<string, CarPlacementRule>; hiddenParts?: string[]; transform?: ModelTransform; partTransforms?: Record<string,ModelTransform>; renderStage?: RenderStage; partRenderStages?: Record<string, RenderStage>; doorAnimations?: Record<string, DoorAnimation> }
 export interface CarriageDefinition { thumbnailHash?: string; thumbnailModelSignature?: string; id: string; exportId: string; name: string; length: number; width: number; modelOffset?: ModelTransform['translation']; bogie1Position: number; bogie2Position: number; couplingPadding1: number; couplingPadding2: number; end1: EndConfiguration; end2: EndConfiguration; placement: CarPlacementRule; bodyModels: ModelLayer[]; bogie1Models: ModelLayer[]; bogie2Models: ModelLayer[] }
 export interface PreviewCarriage { carriageId: string; reversed: boolean }
 export interface TrainDefinition { id: string; revision: number; exportId: string; name: string; description: string; color: string; tags: string[]; mtr3BaseTrainType: string; carriages: CarriageDefinition[]; previewConsist: PreviewCarriage[] }

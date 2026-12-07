@@ -106,6 +106,68 @@ pub struct ModelLayer {
     #[serde(default)] pub part_transforms: BTreeMap<String, ModelTransform>,
     #[serde(default)] pub render_stage: RenderStage,
     #[serde(default)] pub part_render_stages: BTreeMap<String, RenderStage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub door_animations: BTreeMap<String, DoorAnimation>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DoorSide { Left, Right }
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DoorPreset { Standard, StandardSlow, Constant, PlugFast, PlugSlow }
+
+impl DoorPreset {
+    pub fn mtr4(self) -> &'static str {
+        match self {
+            Self::Standard => "STANDARD",
+            Self::StandardSlow => "STANDARD_SLOW",
+            Self::Constant => "CONSTANT",
+            Self::PlugFast => "PLUG_FAST",
+            Self::PlugSlow => "PLUG_SLOW",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct DoorAnimation {
+    pub side: DoorSide,
+    pub preset: DoorPreset,
+    pub outward: f64,
+    pub longitudinal: f64,
+}
+
+impl DoorAnimation {
+    pub fn validate(self) -> Result<(), String> {
+        let limit = i32::MAX as f64 / 16.0;
+        if !(0.0..=limit).contains(&self.outward) || !(-limit..=limit).contains(&self.longitudinal) {
+            return Err("Door travel exceeds the supported range.".into());
+        }
+        Ok(())
+    }
+
+    pub fn mtr4_multipliers(self) -> [f64; 2] {
+        let outward = if matches!(self.preset, DoorPreset::PlugFast | DoorPreset::PlugSlow) {
+            let sign = match self.side { DoorSide::Left => -1.0, DoorSide::Right => 1.0 };
+            self.outward * sign * 16.0
+        } else { 0.0 };
+        [outward, self.longitudinal * 16.0]
+    }
+
+    pub fn mtr3_offset(self) -> &'static str {
+        if self.mtr4_multipliers() == [0.0, 0.0] { return "none"; }
+        match (self.side, self.longitudinal < 0.0) {
+            (DoorSide::Left, false) => "LEFT_POSITIVE",
+            (DoorSide::Left, true) => "LEFT_NEGATIVE",
+            (DoorSide::Right, false) => "RIGHT_POSITIVE",
+            (DoorSide::Right, true) => "RIGHT_NEGATIVE",
+        }
+    }
+
+    pub fn mtr3_travel(self) -> i32 {
+        (self.longitudinal.abs() * 16.0).round() as i32
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 use crate::{
     container::Container,
     content::load_for_export,
-    domain::{AssetDefinition, CarriageDefinition, ModelLayer, ModelTransform, EyeCandyDefinition, RailDefinition, RenderStage, TrainDefinition},
+    domain::{AssetDefinition, CarriageDefinition, DoorAnimation, ModelLayer, ModelTransform, EyeCandyDefinition, RailDefinition, RenderStage, TrainDefinition},
     model::{ModelDocument, ModelMaterial, ModelPart},
 };
 use serde::{Deserialize, Serialize};
@@ -185,6 +185,7 @@ pub fn validate(
             );
         }
         let native_mtr3 = options.target == "mtr3_nte" && options.bbmodel_format == "bbmodel" && train_uses_bbmodels(container, train, options.only_visible);
+        let mut legacy_door_travels = BTreeSet::new();
         let mut native_atlas_height = 0u32;
         let mut carriage_ids = BTreeSet::new();
         let first_length = train.carriages.first().map(|value| value.length);
@@ -363,6 +364,19 @@ pub fn validate(
                         {
                             errors.push(("models.renderStage.nteRequiresObj".into(), NTE_EXTERIOR_TRANSLUCENCY_REQUIRES_OBJ.into()));
                         }
+                        for (id, door) in &layer.door_animations {
+                            if let Err(error) = door.validate() {
+                                errors.push(("models.doorAnimations".into(), error));
+                                continue;
+                            }
+                            if !document.parts.iter().any(|part| &part.id == id) {
+                                errors.push(("models.doorAnimations".into(), format!("Door animation references missing model part {id}.")));
+                            } else if options.target == "mtr3_nte" && door.mtr3_offset() != "none"
+                                && effective.parts.iter().any(|part| &part.id == id)
+                            {
+                                legacy_door_travels.insert(door.mtr3_travel());
+                            }
+                        }
                         for part in &effective.parts {
                             if part.positions.is_empty()
                                 || part.indices.is_empty()
@@ -462,6 +476,14 @@ pub fn validate(
                     });
                 }
             }
+        }
+        if !legacy_door_travels.is_empty() {
+            let (message, field) = if legacy_door_travels.len() > 1 {
+                ("MTR 3 uses the base train's door animation and the longest configured travel for all doors.", "models.doorAnimations.mtr3SharedTravel")
+            } else {
+                ("MTR 3 uses the base train's door animation and rounds the travel to whole model pixels.", "models.doorAnimations.mtr3BaseAnimation")
+            };
+            issue(&mut issues, "warning", message, Some(&train.id), None, Some(field));
         }
     }
     validate_rails(container, &rails, options, &mut issues);
@@ -586,6 +608,7 @@ fn build_mtr4(
 
 fn build_mtr3_bbmodel(container:&mut Container,train:&TrainDefinition,namespace:&str,only_visible:bool,custom:&mut serde_json::Map<String,Value>,files:&mut BTreeMap<String,Vec<u8>>) -> Result<(),String> {
     let mut chunks=Vec::new();let mut has_pbr=false;let mut property_parts=Vec::new();let(mut width,mut height)=(1u32,0u32);
+    let mut door_max = 0;
     for carriage in &train.carriages {
         let (white,black)=carriage.placement.expressions()?;
         for (layers,z) in [(&carriage.body_models,0.0),(&carriage.bogie_1_models,carriage.bogie_1_position),(&carriage.bogie_2_models,carriage.bogie_2_position)] {
@@ -603,7 +626,9 @@ fn build_mtr3_bbmodel(container:&mut Container,train:&TrainDefinition,namespace:
                 crate::bbmodel::shift_model(&mut model,z,height,&identity)?;
                 for part in &document.parts {
                     let(white,black)=if let Some(rule)=layer.part_rules.get(&part.id){rule.expressions()?}else{(white.clone(),black.clone())};
-                    property_parts.push(mtr3_part(safe_name(&part.name),&white,&black,layer.render_stage_for(&part.id))?);
+                    let door = layer.door_animations.get(&part.id);
+                    if let Some(door) = door { door_max = door_max.max(door.mtr3_travel()); }
+                    property_parts.push(mtr3_part(safe_name(&part.name),&white,&black,layer.render_stage_for(&part.id),door)?);
                 }
                 let lab=lab.map(|maps|maps.into_iter().map(|b|Ok(image::imageops::resize(&crate::lab_pbr::decode(&b)?,size[0],size[1],image::imageops::FilterType::Nearest))).collect::<Result<Vec<_>,String>>()).transpose()?;
                 chunks.push((model,image,lab,height));width=width.max(size[0]);height+=size[1];
@@ -620,7 +645,7 @@ fn build_mtr3_bbmodel(container:&mut Container,train:&TrainDefinition,namespace:
     let texture_path=format!("textures/vehicle/{name}");
     let base=export_base(&train.export_id,"native_bbmodel");
     files.insert(format!("assets/{namespace}/models/vehicle/{base}.bbmodel"),pretty(&json!({"meta":{"format_version":"4.10","model_format":"modded_entity","box_uv":true},"resolution":{"width":width,"height":height.max(1)},"elements":elements,"outliner":outliner,"textures":[{"id":"0","name":texture_path.rsplit('/').next().unwrap(),"relative_path":format!("../../{texture_path}")}],"animations":[]}))?);
-    files.insert(format!("assets/{namespace}/properties/vehicle/{base}.json"),pretty(&json!({"transport_mode":"train","length":train.carriages[0].length,"width":train.carriages[0].width,"door_max":0,"parts":property_parts}))?);
+    files.insert(format!("assets/{namespace}/properties/vehicle/{base}.json"),pretty(&json!({"transport_mode":"train","length":train.carriages[0].length,"width":train.carriages[0].width,"door_max":door_max,"parts":property_parts}))?);
     custom.insert(train.export_id.clone(),json!({"name":train.name,"description":train.description,"color":train.color,"base_train_type":train.mtr3_base_train_type,"model":format!("{namespace}:models/vehicle/{base}.bbmodel"),"model_properties":format!("{namespace}:properties/vehicle/{base}.json"),"texture_id":format!("{namespace}:{texture_path}"),"flipV":false}));
     Ok(())
 }
@@ -727,6 +752,7 @@ fn build_mtr3(
         if bbmodel_format == "bbmodel" && train_uses_bbmodels(container, train, only_visible) { build_mtr3_bbmodel(container,train,namespace,only_visible,&mut custom,files)?; continue; }
         let mut segments = Vec::new();
         let mut property_parts = Vec::new();
+        let mut door_max = 0;
         for carriage in &train.carriages {
             let (whitelist, blacklist) = carriage.placement.expressions()?;
             let base = export_base(&train.export_id, &carriage.export_id);
@@ -803,11 +829,14 @@ fn build_mtr3(
                             .get(&part.id)
                             .unwrap_or(&carriage.placement)
                             .expressions()?;
+                        let door = layer.door_animations.get(&part.id);
+                        if let Some(door) = door { door_max = door_max.max(door.mtr3_travel()); }
                         property_parts.push(mtr3_part(
                             format!("{base}.obj/{}", part.name),
                             &white,
                             &black,
                             if stage == RenderStage::ExteriorTranslucent { RenderStage::Exterior } else { stage },
+                            door,
                         )?);
                     }
                     combined_parts.extend(document.parts);
@@ -833,7 +862,7 @@ fn build_mtr3(
             ));
         }
         let properties_name = format!("{}_properties.json", train.export_id);
-        files.insert(format!("assets/{namespace}/models/vehicle/{properties_name}"), pretty(&json!({"transport_mode":"train","length":train.carriages[0].length,"width":train.carriages[0].width,"door_max":0,"parts":property_parts}))?);
+        files.insert(format!("assets/{namespace}/models/vehicle/{properties_name}"), pretty(&json!({"transport_mode":"train","length":train.carriages[0].length,"width":train.carriages[0].width,"door_max":door_max,"parts":property_parts}))?);
         custom.insert(train.export_id.clone(),json!({"name":train.name,"description":train.description,"color":train.color,"base_train_type":train.mtr3_base_train_type,"model":segments.join("|"),"model_properties":format!("{namespace}:models/vehicle/{properties_name}"),"texture_id":format!("{namespace}:textures/white.png"),"flipV":false}));
     }
     files.insert(
@@ -1203,12 +1232,28 @@ fn material_groups(document: &ModelDocument) -> Vec<(Option<usize>, Vec<ModelPar
     map.into_iter().collect()
 }
 fn mtr4_properties(document: &ModelDocument, layer: &ModelLayer) -> Value {
-    let parts:Vec<_>=document.parts.iter().map(|part|json!({"names":[safe_name(&part.name)],"positionDefinitions":["origin"],"condition":"NORMAL","renderStage":layer.render_stage_for(&part.id).mtr4(),"type":"NORMAL","displayXPadding":0,"displayYPadding":0,"displayColorCjk":"FFFFFF","displayColor":"FFFFFF","displayMaxLineHeight":0,"displayCjkSizeRatio":1,"displayPadZeros":0,"displayType":"DESTINATION","displayDefaultText":"","doorXMultiplier":0,"doorZMultiplier":0,"doorAnimationType":"STANDARD","renderFromOpeningDoorTime":0,"renderUntilOpeningDoorTime":0,"renderFromClosingDoorTime":0,"renderUntilClosingDoorTime":0,"flashOffTime":0,"flashOnTime":0})).collect();
+    let parts: Vec<_> = document.parts.iter().map(|part| {
+        let door = layer.door_animations.get(&part.id);
+        let [x, z] = door.map_or([0.0; 2], |door| door.mtr4_multipliers());
+        json!({
+            "names": [safe_name(&part.name)], "positionDefinitions": ["origin"],
+            "condition": "NORMAL", "renderStage": layer.render_stage_for(&part.id).mtr4(), "type": "NORMAL",
+            "displayXPadding": 0, "displayYPadding": 0, "displayColorCjk": "FFFFFF", "displayColor": "FFFFFF",
+            "displayMaxLineHeight": 0, "displayCjkSizeRatio": 1, "displayPadZeros": 0,
+            "displayType": "DESTINATION", "displayDefaultText": "",
+            "doorXMultiplier": x, "doorZMultiplier": z,
+            "doorAnimationType": door.map_or("STANDARD", |door| door.preset.mtr4()),
+            "renderFromOpeningDoorTime": 0, "renderUntilOpeningDoorTime": 0,
+            "renderFromClosingDoorTime": 0, "renderUntilClosingDoorTime": 0,
+            "flashOffTime": 0, "flashOnTime": 0,
+        })
+    }).collect();
     json!({"parts":parts,"modelYOffset":0,"gangwayInnerSideResource":"","gangwayInnerTopResource":"","gangwayInnerBottomResource":"","gangwayOuterSideResource":"","gangwayOuterTopResource":"","gangwayOuterBottomResource":"","gangwayWidth":0,"gangwayHeight":0,"gangwayYOffset":0,"gangwayZOffset":0,"barrierInnerSideResource":"","barrierInnerTopResource":"","barrierInnerBottomResource":"","barrierOuterSideResource":"","barrierOuterTopResource":"","barrierOuterBottomResource":"","barrierWidth":0,"barrierHeight":0,"barrierYOffset":0,"barrierZOffset":0})
 }
-fn mtr3_part(name: String, whitelist: &str, blacklist: &str, stage: RenderStage) -> Result<Value, String> {
+fn mtr3_part(name: String, whitelist: &str, blacklist: &str, stage: RenderStage, door: Option<&DoorAnimation>) -> Result<Value, String> {
     let stage = stage.mtr3().ok_or(NTE_EXTERIOR_TRANSLUCENCY_REQUIRES_OBJ)?;
-    Ok(json!({"name":name,"stage":stage,"mirror":false,"skip_rendering_if_too_far":false,"door_offset":"none","render_condition":"all","positions":[[0,0]],"whitelisted_cars":whitelist,"blacklisted_cars":blacklist}))
+    let offset = door.map_or("none", |door| door.mtr3_offset());
+    Ok(json!({"name":name,"stage":stage,"mirror":false,"skip_rendering_if_too_far":false,"door_offset":offset,"render_condition":"all","positions":[[0,0]],"whitelisted_cars":whitelist,"blacklisted_cars":blacklist}))
 }
 
 fn write_obj(document: &ModelDocument, mtl: &str) -> String {
@@ -1781,9 +1826,75 @@ mod tests {
         let parts = mtr4_properties(&document, &layer)["parts"].as_array().unwrap().clone();
         assert_eq!(parts[0]["renderStage"], "INTERIOR");
         assert_eq!(parts[1]["renderStage"], "INTERIOR_TRANSLUCENT");
-        assert_eq!(mtr3_part("window".into(), "", "", layer.render_stage_for("window")).unwrap()["stage"], "interior_translucent");
+        assert_eq!(mtr3_part("window".into(), "", "", layer.render_stage_for("window"), None).unwrap()["stage"], "interior_translucent");
         assert_eq!(RenderStage::Light.mtr3(), Some("lights"));
         assert_eq!(RenderStage::AlwaysOnLight.mtr3(), Some("always_on_lights"));
+    }
+    #[test]
+    fn saved_door_animations_export_after_reopening_the_project() {
+        use crate::domain::{DoorPreset, DoorSide};
+        let mut fixture = Fixture::new();
+        let doors = BTreeMap::from([
+            ("p".into(), DoorAnimation {
+                side: DoorSide::Left,
+                preset: DoorPreset::PlugSlow,
+                outward: 0.125,
+                longitudinal: 0.75,
+            }),
+            ("p2".into(), DoorAnimation {
+                side: DoorSide::Right,
+                preset: DoorPreset::Standard,
+                outward: 0.125,
+                longitudinal: -1.25,
+            }),
+        ]);
+        fixture.train.carriages[0].body_models[0].door_animations = doors.clone();
+        fixture.save();
+        let Fixture { root, container, train: _ } = fixture;
+        drop(container);
+        let mut container = Container::open(&root.join("project.mtrpack")).unwrap();
+        let restored = load_trains(&mut container).unwrap();
+        assert_eq!(restored[0].carriages[0].body_models[0].door_animations, doors);
+
+        for format in ["obj", "mqo"] {
+            let path = root.join(format!("animated-{format}.zip"));
+            let report = export(&mut container, &path, &options("mtr4", format)).unwrap();
+            assert!(report.warnings.is_empty());
+            let files = unzip(&path);
+            let parts: Vec<Value> = files.iter()
+                .filter(|(name, _)| name.contains("/properties/vehicle/") && name.ends_with(".json"))
+                .flat_map(|(_, bytes)| {
+                    serde_json::from_slice::<Value>(bytes).unwrap()["parts"].as_array().unwrap().clone()
+                })
+                .collect();
+            assert!(parts.iter().any(|part| {
+                part["doorAnimationType"] == "PLUG_SLOW"
+                    && part["doorXMultiplier"].as_f64() == Some(-2.0)
+                    && part["doorZMultiplier"].as_f64() == Some(12.0)
+            }));
+            assert!(parts.iter().any(|part| {
+                part["doorAnimationType"] == "STANDARD"
+                    && part["doorXMultiplier"].as_f64() == Some(0.0)
+                    && part["doorZMultiplier"].as_f64() == Some(-20.0)
+            }));
+            assert!(parts.iter().any(|part| part["doorZMultiplier"].as_f64() == Some(0.0)));
+        }
+
+        let path = root.join("animated-nte.zip");
+        let report = export(&mut container, &path, &options("mtr3_nte", "obj")).unwrap();
+        assert!(report.warnings.iter().any(|issue| issue.field.as_deref() == Some("models.doorAnimations.mtr3SharedTravel")));
+        let files = unzip(&path);
+        let properties = files.iter()
+            .find(|(name, _)| name.contains("/models/vehicle/") && name.ends_with(".json"))
+            .map(|(_, bytes)| serde_json::from_slice::<Value>(bytes).unwrap())
+            .unwrap();
+        assert_eq!(properties["door_max"], 20);
+        let offsets: BTreeSet<_> = properties["parts"].as_array().unwrap().iter()
+            .map(|part| part["door_offset"].as_str().unwrap())
+            .collect();
+        assert_eq!(offsets, BTreeSet::from(["LEFT_POSITIVE", "RIGHT_NEGATIVE", "none"]));
+        drop(container);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn exports_exterior_translucency_in_each_targets_native_format() {
@@ -2056,6 +2167,7 @@ mod tests {
             part_transforms: BTreeMap::new(),
             render_stage: Default::default(),
             part_render_stages: BTreeMap::new(),
+            door_animations: BTreeMap::new(),
         });
         let train_hash = container
             .put_blob(
@@ -2192,6 +2304,7 @@ mod tests {
                 part_transforms: BTreeMap::new(),
                 render_stage: Default::default(),
                 part_render_stages: BTreeMap::new(),
+                door_animations: BTreeMap::new(),
             };
             train.carriages[0].body_models.push(layer.clone());
             let mut bogie = layer;

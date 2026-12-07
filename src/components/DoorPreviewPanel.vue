@@ -4,24 +4,20 @@ import { Pause, Play } from '@lucide/vue'
 import { t } from '../i18n'
 import {
   clampDoorProgress, doorOffset, doorPresets,
-  type DoorDirection, type DoorPreset, type DoorPreviewOffset, type DoorPreviewTarget, type DoorSide,
+  type DoorAnimation, type DoorDirection, type DoorPreset, type DoorPreviewOffset, type DoorPreviewTarget, type DoorSide,
 } from '../lib/door-preview'
-
-interface DoorAnimation extends DoorPreviewTarget {
-  side: DoorSide
-  preset: DoorPreset
-  outward: number
-  longitudinal: number
-}
+import type { ModelLayer } from '../lib/projects'
 
 const props = defineProps<{
   active: boolean
   carriageId: string
   target?: DoorPreviewTarget
-  layers: { id: string; assetId: string }[]
+  layers: Pick<ModelLayer, 'id' | 'assetId' | 'doorAnimations'>[]
 }>()
-const emit = defineEmits<{ offsets: [value: DoorPreviewOffset[]] }>()
-const animations = ref(new Map<string, DoorAnimation>())
+const emit = defineEmits<{
+  offsets: [value: DoorPreviewOffset[]]
+  update: [target: DoorPreviewTarget, changes: Partial<DoorAnimation> | null]
+}>()
 const direction = ref<DoorDirection>('opening')
 const side = ref<DoorSide | 'both'>('both')
 const progress = ref(0)
@@ -33,34 +29,28 @@ function targetKey(target: DoorPreviewTarget) {
   return JSON.stringify([target.layerId, target.assetId, ...[...target.partIds].sort()])
 }
 
-const doors = computed(() => [...animations.value.values()].filter(door =>
-  props.layers.some(layer => layer.id === door.layerId && layer.assetId === door.assetId)))
 const selectedKey = computed(() => props.target ? targetKey(props.target) : undefined)
-const selectedDoor = computed(() => selectedKey.value === undefined ? undefined : animations.value.get(selectedKey.value))
-const offsets = computed(() => {
+const selectedDoor = computed(() => {
+  const target = props.target
+  if (!target) return
+  const layer = props.layers.find(layer => layer.id === target.layerId && layer.assetId === target.assetId)
+  return target.partIds.map(id => layer?.doorAnimations?.[id]).find(door => door !== undefined)
+})
+const offsets = computed<DoorPreviewOffset[]>(() => {
   if (!props.active) return []
-  return doors.value
-    .filter(door => side.value === 'both' || side.value === door.side)
-    .map(door => ({
-      layerId: door.layerId,
-      assetId: door.assetId,
-      partIds: door.partIds,
-      name: door.name,
+  return props.layers.flatMap(layer => Object.entries(layer.doorAnimations ?? {})
+    .filter(([, door]) => side.value === 'both' || side.value === door.side)
+    .map(([partId, door]) => ({
+      layerId: layer.id,
+      assetId: layer.assetId,
+      partIds: [partId],
       ...doorOffset(door.preset, direction.value, door.side, progress.value, door.outward, door.longitudinal),
-    }))
+    })))
 })
 watch(offsets, value => emit('offsets', value), { immediate: true })
 
-function updateAnimationType(event: Event) {
-  const target = props.target
-  const key = selectedKey.value
-  if (!target || key === undefined) return
-
-  const type = (event.target as HTMLSelectElement).value
-  if (type === 'none') animations.value.delete(key)
-  else if (type === 'door' && !animations.value.has(key)) {
-    animations.value.set(key, { ...target, side: 'left', preset: 'standard', outward: 0.06, longitudinal: 0.7 })
-  }
+function updateDoor(changes: Partial<DoorAnimation> | null) {
+  if (props.target) emit('update', props.target, changes)
 }
 
 function stop() {
@@ -92,12 +82,15 @@ function scrub(event: Event, commit = false) {
   if (commit) field.value = String(progress.value)
 }
 
-function updateDistance(door: DoorAnimation, field: 'outward' | 'longitudinal', event: Event) {
+function updateDistance(field: 'outward' | 'longitudinal', event: Event) {
   const input = event.target as HTMLInputElement
-  if (Number.isFinite(input.valueAsNumber)) {
-    door[field] = field === 'outward' ? Math.max(0, input.valueAsNumber) : input.valueAsNumber
+  if (!Number.isFinite(input.valueAsNumber)) {
+    input.value = String(selectedDoor.value?.[field] ?? '')
+    return
   }
-  input.value = String(door[field])
+  const distance = field === 'outward' ? Math.max(0, input.valueAsNumber) : input.valueAsNumber
+  input.value = String(distance)
+  updateDoor({ [field]: distance })
 }
 
 watch(direction, stop)
@@ -137,7 +130,7 @@ onBeforeUnmount(stop)
           </select>
         </label>
       </div>
-      <p>{{ t('doorPreviewOnly') }}</p>
+      <p>{{ t('doorPlaybackHint') }}</p>
     </div>
     <div class="door-settings">
       <header class="door-heading">
@@ -146,16 +139,16 @@ onBeforeUnmount(stop)
       <section v-if="target" :key="selectedKey" class="object-animation">
         <p class="object-name">{{ target.name }}</p>
         <label>{{ t('animationType') }}
-          <select :value="selectedDoor ? 'door' : 'none'" @change="updateAnimationType">
+          <select :value="selectedDoor ? 'door' : 'none'" @change="updateDoor(($event.target as HTMLSelectElement).value === 'door' ? {} : null)">
             <option value="none">{{ t('animationNone') }}</option>
             <option value="door">{{ t('animationDoor') }}</option>
           </select>
         </label>
         <template v-if="selectedDoor">
-          <label>{{ t('doorSide') }}<select v-model="selectedDoor.side"><option value="left">{{ t('left') }}</option><option value="right">{{ t('right') }}</option></select></label>
-          <label>{{ t('preset') }}<select v-model="selectedDoor.preset"><option v-for="preset in doorPresets" :key="preset" :value="preset">{{ t(preset) }}</option></select></label>
-          <label v-if="selectedDoor.preset === 'plugFast' || selectedDoor.preset === 'plugSlow'">{{ t('doorOutward') }}<input type="number" step="0.01" min="0" :value="selectedDoor.outward" @change="updateDistance(selectedDoor, 'outward', $event)" /></label>
-          <label>{{ t('doorTravel') }}<input type="number" step="0.01" :value="selectedDoor.longitudinal" @change="updateDistance(selectedDoor, 'longitudinal', $event)" /></label>
+          <label>{{ t('doorSide') }}<select :value="selectedDoor.side" @change="updateDoor({ side: ($event.target as HTMLSelectElement).value as DoorSide })"><option value="left">{{ t('left') }}</option><option value="right">{{ t('right') }}</option></select></label>
+          <label>{{ t('preset') }}<select :value="selectedDoor.preset" @change="updateDoor({ preset: ($event.target as HTMLSelectElement).value as DoorPreset })"><option v-for="preset in doorPresets" :key="preset" :value="preset">{{ t(preset) }}</option></select></label>
+          <label v-if="selectedDoor.preset === 'plugFast' || selectedDoor.preset === 'plugSlow'">{{ t('doorOutward') }}<input type="number" step="0.01" min="0" :value="selectedDoor.outward" @change="updateDistance('outward', $event)" /></label>
+          <label>{{ t('doorTravel') }}<input type="number" step="0.01" :value="selectedDoor.longitudinal" @change="updateDistance('longitudinal', $event)" /></label>
         </template>
       </section>
       <p v-else>{{ t('selectAnimationObject') }}</p>

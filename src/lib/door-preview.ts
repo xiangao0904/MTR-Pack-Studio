@@ -3,6 +3,13 @@ export type DoorPreset = typeof doorPresets[number]
 export type DoorDirection = 'opening' | 'closing'
 export type DoorSide = 'left' | 'right'
 
+export interface DoorAnimation {
+  side: DoorSide
+  preset: DoorPreset
+  outward: number
+  longitudinal: number
+}
+
 export interface DoorPreviewTarget {
   layerId: string
   assetId: string
@@ -10,7 +17,7 @@ export interface DoorPreviewTarget {
   name: string
 }
 
-export interface DoorPreviewOffset extends DoorPreviewTarget {
+export interface DoorPreviewOffset extends Omit<DoorPreviewTarget, 'name'> {
   x: number
   z: number
 }

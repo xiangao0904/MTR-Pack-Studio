@@ -510,12 +510,21 @@ function applyDoorPreview(refreshSelection = true) {
     if (!parts) offsets.set(offset.layerId, parts = new Map())
     for (const id of offset.partIds) parts.set(id, offset)
   }
+  const inverseParent = new THREE.Matrix4()
+  const axes = new THREE.Matrix3()
+  const displacement = new THREE.Vector3()
   if (offsets.size) content?.traverse(object => {
     const offset = offsets.get(object.userData.layerId)?.get(object.userData.partId)
-    if (!offset || offset.assetId !== object.userData.assetId) return
+    if (!offset || offset.assetId !== object.userData.assetId || !object.parent) return
+    let layerRoot: THREE.Object3D | null = object.parent
+    while (layerRoot && !layerRoot.userData.isLayerRoot) layerRoot = layerRoot.parent
+    if (!layerRoot?.parent) return
+    // Exported motion is along the carriage axes after model transforms are baked.
+    object.parent.updateWorldMatrix(true, false)
+    inverseParent.copy(object.parent.matrixWorld).invert().multiply(layerRoot.parent.matrixWorld)
+    axes.setFromMatrix4(inverseParent)
     doorPositions.set(object, object.position.clone())
-    object.position.x += offset.x
-    object.position.z += offset.z
+    object.position.add(displacement.set(offset.x, 0, offset.z).applyMatrix3(axes))
   })
   if (refreshSelection && (moved || doorPositions.size)) {
     if (renderer) renderer.shadowMap.needsUpdate = true

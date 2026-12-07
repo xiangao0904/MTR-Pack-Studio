@@ -12,7 +12,7 @@ import { partSelectionIds, setModelVisibility, type VisibilityTarget } from '../
 import ViewportModeControls from './ViewportModeControls.vue'
 import SceneSettingsPanel from './SceneSettingsPanel.vue'
 import DoorPreviewPanel from './DoorPreviewPanel.vue'
-import type { DoorPreviewOffset, DoorPreviewTarget } from '../lib/door-preview'
+import type { DoorAnimation, DoorPreviewOffset, DoorPreviewTarget } from '../lib/door-preview'
 import { loadViewportPreferences, type PreviewRenderMode } from '../lib/viewport-settings'
 import { trainHistorySnapshot } from '../lib/editor-history'
 import { useEditorSession, useModelSelection } from '../lib/editor-session'
@@ -187,6 +187,19 @@ const selectedDoorTarget = computed<DoorPreviewTarget | undefined>(() => {
   if (!layer || !part) return
   return { layerId: layer.id, assetId: layer.assetId, partIds: selectedPartIds.value, name: part.name }
 })
+function editDoorAnimation(target: DoorPreviewTarget, changes: Partial<DoorAnimation> | null) {
+  const layer = carriage.value?.bodyModels.find(layer => layer.id === target.layerId && layer.assetId === target.assetId)
+  if (!layer || !target.partIds.length) return
+  perform(() => {
+    const animations = { ...layer.doorAnimations }
+    const defaults: DoorAnimation = { side: 'left', preset: 'standard', outward: 0.06, longitudinal: 0.7 }
+    for (const id of target.partIds) {
+      if (changes === null) delete animations[id]
+      else animations[id] = { ...(animations[id] ?? defaults), ...changes }
+    }
+    layer.doorAnimations = Object.keys(animations).length ? animations : undefined
+  })
+}
 const thumbnailModelSignature = computed(() => carriage.value && layers.value.length && layers.value.every(layer => !!assets.value[layer.assetId]) ? carriageThumbnailSignature(carriage.value,assets.value) : undefined)
 const hasModels = (car:CarriageDefinition) => !!(car.bodyModels.length+car.bogie1Models.length+car.bogie2Models.length)
 const previewInstances = computed(() => !train.value ? [] : viewMode.value==='consist' ? arrangeConsist(train.value) : carriage.value ? [{carriage:carriage.value,index:0,z:0,reversed:false}] : [])
@@ -348,6 +361,10 @@ async function openAssetPicker(value:NonNullable<typeof picker.value>){
 }
 function applyAddedModel(slot:'body'|'bogie1'|'bogie2',asset:AssetDefinition,replace?:ModelLayer){
   const group=slotGroups.value.find(item=>item.key===slot)!.layers;const added=group.at(-1)!
+  if (replace?.doorAnimations && slot === 'body') {
+    const existingParts = new Set(asset.parts.map(part => part.id))
+    added.doorAnimations = Object.fromEntries(Object.entries(replace.doorAnimations).filter(([id]) => existingParts.has(id)))
+  }
   if(replace){const index=group.findIndex(item=>item.id===replace.id);added.id=replace.id;added.name=replace.name;added.visible=replace.visible;added.flipTextureV=replace.flipTextureV;added.transform=replace.transform;added.renderStage=replace.renderStage;const materialIds=new Set(asset.materials.map(item=>item.id));const partIds=new Set(asset.parts.map(item=>item.id));added.hiddenParts=(replace.hiddenParts||[]).filter(id=>partIds.has(id));added.partTransforms=Object.fromEntries(Object.entries(replace.partTransforms||{}).filter(([id])=>partIds.has(id)));added.partRenderStages=Object.fromEntries(Object.entries(replace.partRenderStages||{}).filter(([id])=>partIds.has(id)));added.materialBindings=replace.materialBindings.filter(item=>materialIds.has(item.materialId));added.partRules=Object.fromEntries(Object.entries(replace.partRules).filter(([id])=>partIds.has(id)));if(index>=0){group.pop();group.splice(index,1,added)}}
   selectedLayerId.value=added.id
 }
@@ -487,7 +504,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
       </template>
       <template #inspector>
         <div class="inspector-properties">
-        <DoorPreviewPanel :active="editorMode === 'animation'" :carriage-id="selectedCarriageId" :target="selectedDoorTarget" :layers="layers" @offsets="doorOffsets = $event" />
+        <DoorPreviewPanel :active="editorMode === 'animation'" :carriage-id="selectedCarriageId" :target="selectedDoorTarget" :layers="carriage?.bodyModels ?? []" @offsets="doorOffsets = $event" @update="editDoorAnimation" />
         <nav v-show="editorMode === 'model'" class="inspector-tabs"><button v-for="item in (['general','models','placement','mtr3'] as Tab[])" :key="item" :class="{active:tab===item}" @click="tab=item">{{ t(item === 'mtr3' ? 'mtr3Short' : item === 'models' ? 'modelsShort' : item === 'placement' ? 'placementShort' : item) }}</button></nav>
         <div v-show="editorMode === 'model'" class="inspector-content">
           <template v-if="tab==='general'"><section class="inspector-section"><h2>{{ t('train') }}</h2><label>{{ t('trainName') }}<input v-model="train.name" maxlength="80" /></label><label class="color-field">{{ t('color') }}<input type="color" :value="`#${train.color}`" @input="train.color=($event.target as HTMLInputElement).value.slice(1)" /><span class="color-value">#{{ train.color }}</span></label><label>{{ t('exportId') }}<input data-field="exportId" v-model="train.exportId" /></label><label>{{ t('description') }}<textarea v-model="train.description" rows="3" /></label><label>{{ t('tags') }}<input :value="train.tags.join(', ')" @change="updateTags" /></label></section><section v-if="carriage" class="inspector-section"><h2>{{ t('selectedCarriage') }}</h2><label>{{ t('fieldName') }}<input v-model="carriage.name" /></label><label>{{ t('exportId') }}<input v-model="carriage.exportId" /></label><div class="field-grid"><label>{{ t('length') }}<input data-field="length" min="0.1" v-model.number="carriage.length" type="number" step="0.1" /></label><label>{{ t('width') }}<input data-field="width" min="0.1" v-model.number="carriage.width" type="number" step="0.1" /></label><label>{{ t('bogie1') }}<input v-model.number="carriage.bogie1Position" type="number" step="0.1" /></label><label>{{ t('bogie2') }}<input v-model.number="carriage.bogie2Position" type="number" step="0.1" /></label><label>{{ t('frontCoupling') }}<input v-model.number="carriage.couplingPadding1" type="number" min="0" step="0.1" /></label><label>{{ t('rearCoupling') }}<input v-model.number="carriage.couplingPadding2" type="number" min="0" step="0.1" /></label></div>

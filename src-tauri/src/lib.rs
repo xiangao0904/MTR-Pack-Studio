@@ -535,6 +535,12 @@ fn get_train(state: State<AppState>, train_id: String) -> Result<TrainDefinition
 fn update_train(state: State<AppState>, mut train: TrainDefinition, expected_revision: u64) -> Result<TrainDefinition, String> {
     validate_project_name(&train.name)?; validate_resource_id(&train.export_id)?;
     for carriage in &train.carriages {
+        for door in carriage.body_models.iter().flat_map(|layer| layer.door_animations.values()) {
+            door.validate()?;
+        }
+        if carriage.bogie_1_models.iter().chain(&carriage.bogie_2_models).any(|layer| !layer.door_animations.is_empty()) {
+            return Err("Door animations must be assigned to carriage body parts.".into());
+        }
         for layer in carriage.model_layers() {
             layer.transform.validate()?;
             for binding in &layer.material_bindings { binding.properties.validate()?; }
@@ -609,7 +615,7 @@ fn attach_train_layer(train: &mut TrainDefinition, carriage_id: &str, slot: &str
 }
 
 fn new_model_layer(asset: &AssetDefinition) -> ModelLayer {
-    ModelLayer { id: Uuid::new_v4().to_string(), name: asset.name.clone(), asset_id: asset.id.clone(), flip_texture_v: false, visible: true, material_bindings: Vec::new(), part_rules: Default::default(), hidden_parts: Vec::new(), transform: Default::default(), part_transforms: Default::default(), render_stage: Default::default(), part_render_stages: Default::default() }
+    ModelLayer { id: Uuid::new_v4().to_string(), name: asset.name.clone(), asset_id: asset.id.clone(), flip_texture_v: false, visible: true, material_bindings: Vec::new(), part_rules: Default::default(), hidden_parts: Vec::new(), transform: Default::default(), part_transforms: Default::default(), render_stage: Default::default(), part_render_stages: Default::default(), door_animations: Default::default() }
 }
 
 fn import_model_asset_into(container: &mut Container, path: &Path, dependency_overrides: &std::collections::BTreeMap<String, String>) -> Result<AssetDefinition, String> {
