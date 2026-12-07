@@ -736,11 +736,12 @@ mod tests {
         } else {
             SLOT_B_OFFSET
         };
-        container
-            .file
-            .seek(SeekFrom::Start(active_offset + 70))
-            .unwrap();
-        container.file.write_all(&[0xAA]).unwrap();
+        let corruption_offset = SeekFrom::Start(active_offset + 70);
+        let mut byte = [0];
+        container.file.seek(corruption_offset).unwrap();
+        container.file.read_exact(&mut byte).unwrap();
+        container.file.seek(corruption_offset).unwrap();
+        container.file.write_all(&[!byte[0]]).unwrap();
         container.file.sync_all().unwrap();
         drop(container);
         let recovered = Container::open(&path).unwrap();
