@@ -7,7 +7,7 @@ const ModelViewport = defineAsyncComponent(() => import('./ModelViewport.vue'))
 import MaterialEditor from './MaterialEditor.vue'
 import type { MaterialProperties, ModelTransform, RenderStage, TextureChannel } from '../lib/projects'
 import ModelHierarchy from './ModelHierarchy.vue'
-import { partSelectionIds } from '../lib/model-tree'
+import { partSelectionIds, setModelVisibility, type VisibilityTarget } from '../lib/model-tree'
 import ViewportModeControls from './ViewportModeControls.vue'
 import SceneSettingsPanel from './SceneSettingsPanel.vue'
 import DoorPreviewPanel from './DoorPreviewPanel.vue'
@@ -271,13 +271,13 @@ function selectLayer(layer:ModelLayer){selectedLayerId.value=layer.id;selectedPa
 function selectPart(partId:string,layerId=selectedLayerId.value,carriageId=selectedCarriageId.value,instanceKey=''){selectedCarriageId.value=carriageId;selectedLayerId.value=layerId;selectedPartId.value=partId;selectedInstanceKey.value=instanceKey}
 function clearSelection(){selectedLayerId.value='';selectedPartId.value='';selectedInstanceKey.value=''}
 function selectTree(layerId:string,partId?:string){const layer=layers.value.find(item=>item.id===layerId);if(!layer)return;if(partId)selectPart(partId,layerId);else selectLayer(layer)}
-function toggleVisibility(layerId:string|null,partIds?:string[]){perform(()=>{
-  if(!layerId){const visible=!layers.value.some(layer=>layer.visible);for(const layer of layers.value)layer.visible=visible;return}
-  const layer=layers.value.find(item=>item.id===layerId);if(!layer)return
-  if(!partIds){layer.visible=!layer.visible;return}
-  const hidden=new Set(layer.hiddenParts||[]);const hide=layer.visible&&partIds.some(id=>!hidden.has(id));if(!hide)layer.visible=true
-  for(const id of partIds)hide?hidden.add(id):hidden.delete(id);layer.hiddenParts=[...hidden]
-})}
+function setTreeVisibility(targets: VisibilityTarget[], visible: boolean) {
+  perform(() => setModelVisibility(layers.value, targets, visible))
+}
+function toggleVisibility(layerId: string) {
+  const layer = layers.value.find(item => item.id === layerId)
+  if (layer) setTreeVisibility([{ layerId }], !layer.visible)
+}
 async function travelHistory(direction:'undo'|'redo'){
   if(!train.value||importing.value)return
   if(timer)window.clearTimeout(timer);timer=undefined
@@ -463,7 +463,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
         <section class="hierarchy-panel">
           <div class="hierarchy-tabs"><button :class="{active:showConsist}" @click="showConsist=!showConsist">{{ t('showConsist') }}</button><button :class="{active:treeTab==='model'}" @click="treeTab='model'">{{ t('modelTree') }}</button><button :class="{active:treeTab==='materials'}" @click="treeTab='materials'">{{ t('materials') }}</button></div>
           <label class="tree-search"><Search :size="14" /><input v-model="partQuery" :placeholder="t('searchParts')" /></label>
-          <ModelHierarchy v-if="treeTab==='model'" :storage-key="`mtr-pack-studio:tree:${projectPath}:${entry.id}:${selectedCarriageId}`" :name="carriage?.name || ''" :layers="layers" :assets="assets" :query="partQuery" :selected-layer="selectedLayerId" :selected-part="selectedPartId" @select="selectTree" @visibility="toggleVisibility" />
+          <ModelHierarchy v-if="treeTab==='model'" :storage-key="`mtr-pack-studio:tree:${projectPath}:${entry.id}:${selectedCarriageId}`" :name="carriage?.name || ''" :layers="layers" :assets="assets" :query="partQuery" :selected-layer="selectedLayerId" :selected-part="selectedPartId" @select="selectTree" @visibility="setTreeVisibility" />
           <div v-else class="materials-list"><div v-if="!selectedAsset" class="tree-empty">{{ t('selectModelLayer') }}</div><template v-else><MaterialEditor v-for="material in selectedAsset.materials" :key="material.id" :material="material" :binding="selectedLayer?.materialBindings.find(item=>item.materialId===material.id)" @change="(properties,commit) => editMaterial(material.id,properties,commit)" @texture="replaceTexture(material.id,$event)" @pick="openAssetPicker({kind:'texture',materialId:material.id,channel:$event})" @reset="resetTexture(material.id)" /></template></div>
         </section>
         <footer class="editor-status"><span>{{ layers.length }} {{ t('modelLayers') }}</span><i /> <span>{{ triangleCount.toLocaleString() }} {{ t('triangles') }}</span><i /><span>{{ t('unitsMetres') }}</span><i /><span>+Z {{ t('forward') }}</span><button class="status-back" @click="back"><ArrowLeft :size="13" />{{ t('trains') }}</button><span class="status-right"><Grid3X3 :size="13" />{{ t('gridSize') }}</span></footer>

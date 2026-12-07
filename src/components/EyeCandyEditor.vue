@@ -6,7 +6,7 @@ import type { PreviewLayer } from './ModelViewport.vue'
 import LoadingProgress from './LoadingProgress.vue'
 const ModelViewport = defineAsyncComponent(() => import('./ModelViewport.vue'))
 import ModelHierarchy from './ModelHierarchy.vue'
-import { partSelectionIds } from '../lib/model-tree'
+import { partSelectionIds, setModelVisibility, type VisibilityTarget } from '../lib/model-tree'
 import MaterialEditor from './MaterialEditor.vue'
 import ViewportModeControls from './ViewportModeControls.vue'
 import { defaultViewportSettings, type PreviewRenderMode } from '../lib/viewport-settings'
@@ -134,11 +134,10 @@ function importModel() { perform(async()=>{
   history.record(eyeCandy.value);historyTick.value++;emit('changed',{...props.entry,name:result.eyeCandy.name,updatedAt:Date.now()});emit('status','saved')
 }) }
 function modify(action:()=>void) { perform(async()=>{action();await flushEdits()}) }
-function visibility(id:string|null,parts?:string[]) { if(legacyModels.value)return;modify(()=>{
-  const layers=id?eyeCandy.value!.models.filter(layer=>layer.id===id):eyeCandy.value!.models
-  if(parts)for(const layer of layers){const hidden=new Set(layer.hiddenParts||[]),hide=parts.some(part=>!hidden.has(part));for(const part of parts)hide?hidden.add(part):hidden.delete(part);layer.hiddenParts=[...hidden]}
-  else {const visible=!layers.some(layer=>layer.visible);for(const layer of layers)layer.visible=visible}
-}) }
+function visibility(targets: VisibilityTarget[], visible: boolean) {
+  if (legacyModels.value) return
+  modify(() => setModelVisibility(eyeCandy.value!.models, targets, visible))
+}
 function select(layerId:string,partId='',instanceKey=''){selectedLayerId.value=layerId;selectedPartId.value=partId;selectedInstanceKey.value=instanceKey}
 watch(selectedLayerId,()=>{selectedInstanceKey.value=''},{flush:'sync'})
 function binding(layer:ModelLayer,id:string):MaterialBinding {let value=layer.materialBindings.find(item=>item.materialId===id);if(!value){value={materialId:id};layer.materialBindings.push(value)}return value}

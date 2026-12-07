@@ -1,12 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildPartTree, flattenPartTree, partSelectionIds } from '../src/lib/model-tree.ts'
+import { buildPartTree, flattenPartTree, partSelectionIds, setModelVisibility } from '../src/lib/model-tree.ts'
 
 const parts = [
   { id: 'a', name: 'Doors/Left' },
   { id: 'b', name: 'Doors/Right' },
   { id: 'c', name: 'Body' },
 ]
+
+test('a visibility sweep applies one state across overlapping groups and mixed rows', () => {
+  const body = { id: 'body', visible: true, hiddenParts: ['b', 'untouched'] }
+  const bogie = { id: 'bogie', visible: false, hiddenParts: ['a', 'untouched'] }
+  const targets = [
+    { layerId: 'body', partIds: ['a', 'b'] },
+    { layerId: 'body', partIds: ['b', 'c'] },
+    { layerId: 'bogie', partIds: ['a'] },
+  ]
+
+  setModelVisibility([body, bogie], targets, false)
+  assert.deepEqual(body.hiddenParts, ['b', 'untouched', 'a', 'c'])
+  assert.deepEqual(bogie.hiddenParts, ['a', 'untouched'])
+  assert.equal(bogie.visible, false)
+
+  setModelVisibility([body, bogie], targets, true)
+  assert.deepEqual(body.hiddenParts, ['untouched'])
+  assert.deepEqual(bogie.hiddenParts, ['untouched'])
+  assert.equal(bogie.visible, true)
+})
 
 test('hierarchy preserves stable part ids and descendant visibility targets', () => {
   const tree = buildPartTree(parts)

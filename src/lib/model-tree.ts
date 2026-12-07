@@ -1,6 +1,31 @@
-import type { ModelFormat, ModelPartSummary } from './projects'
+import type { ModelFormat, ModelLayer, ModelPartSummary } from './projects'
 
 export interface PartTreeNode { id: string; name: string; partIds: string[]; children: PartTreeNode[] }
+export interface VisibilityTarget { layerId: string | null; partIds?: string[] }
+
+export function setModelVisibility(layers: ModelLayer[], targets: VisibilityTarget[], visible: boolean) {
+  const byId = new Map(layers.map(layer => [layer.id, layer]))
+  for (const { layerId, partIds } of targets) {
+    if (layerId === null) {
+      for (const layer of layers) layer.visible = visible
+      continue
+    }
+    const layer = byId.get(layerId)
+    if (!layer) continue
+    if (!partIds) {
+      layer.visible = visible
+      continue
+    }
+    if (visible) layer.visible = true
+    if (!layer.visible) continue
+    const hidden = new Set(layer.hiddenParts)
+    for (const id of partIds) {
+      if (visible) hidden.delete(id)
+      else hidden.add(id)
+    }
+    layer.hiddenParts = [...hidden]
+  }
+}
 
 /** Preserve explicit paths; collect repeated name prefixes for flat mesh formats. */
 export function buildPartTree(parts: ModelPartSummary[], format?: ModelFormat): PartTreeNode[] {

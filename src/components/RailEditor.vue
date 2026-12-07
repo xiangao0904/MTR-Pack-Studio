@@ -6,7 +6,7 @@ import type { PreviewLayer } from './ModelViewport.vue'
 import LoadingProgress from './LoadingProgress.vue'
 const ModelViewport = defineAsyncComponent(() => import('./ModelViewport.vue'))
 import ModelHierarchy from './ModelHierarchy.vue'
-import { partSelectionIds } from '../lib/model-tree'
+import { partSelectionIds, setModelVisibility, type VisibilityTarget } from '../lib/model-tree'
 import MaterialEditor from './MaterialEditor.vue'
 import ViewportModeControls from './ViewportModeControls.vue'
 import { defaultViewportSettings, type PreviewRenderMode } from '../lib/viewport-settings'
@@ -86,11 +86,9 @@ function modify(action:()=>void) { perform(async()=>{action();await flushEdits()
 function move(delta:number) { modify(()=>{const models=rail.value!.models,index=models.findIndex(layer=>layer.id===selectedLayerId.value),next=index+delta;if(index>=0&&next>=0&&next<models.length)[models[index],models[next]]=[models[next]!,models[index]!]}) }
 function duplicate() { modify(()=>{if(!selected.value)return;const copy:ModelLayer=JSON.parse(JSON.stringify(selected.value));copy.id=crypto.randomUUID();rail.value!.models.push(copy);selectedLayerId.value=copy.id}) }
 function removeLayer() { modify(()=>{rail.value!.models=rail.value!.models.filter(layer=>layer.id!==selectedLayerId.value);selectedLayerId.value=rail.value!.models[0]?.id||'';selectedPartId.value=''}) }
-function visibility(id:string|null,parts?:string[]) { modify(()=>{
-  const layers=id?rail.value!.models.filter(layer=>layer.id===id):rail.value!.models
-  if(parts)for(const layer of layers){const hidden=new Set(layer.hiddenParts||[]),hide=parts.some(part=>!hidden.has(part));for(const part of parts)hide?hidden.add(part):hidden.delete(part);layer.hiddenParts=[...hidden]}
-  else {const visible=!layers.some(layer=>layer.visible);for(const layer of layers)layer.visible=visible}
-}) }
+function visibility(targets: VisibilityTarget[], visible: boolean) {
+  modify(() => setModelVisibility(rail.value!.models, targets, visible))
+}
 function select(layerId:string,partId='',instanceKey=''){selectedLayerId.value=layerId;selectedPartId.value=partId;selectedInstanceKey.value=instanceKey}
 watch([selectedLayerId,count],()=>{selectedInstanceKey.value=''},{flush:'sync'})
 function binding(layer:ModelLayer,id:string):MaterialBinding {let value=layer.materialBindings.find(item=>item.materialId===id);if(!value){value={materialId:id};layer.materialBindings.push(value)}return value}
