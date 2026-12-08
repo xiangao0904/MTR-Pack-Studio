@@ -1,6 +1,11 @@
 import type { en } from './en.ts'
 
 export const zhCN = {
+  mouseControlMode: '鼠标控制模式',
+  mouseControlHint: '选择预览相机的拖动方式。直接控制在松开后立即停止，惯性衰减在松开后逐渐减速。',
+  mouseControlDirect: '1. 直接控制',
+  mouseControlDamping: '2. 惯性衰减（默认）',
+
   eyeCandy: '装饰物', newEyeCandy: '新建装饰物', createEyeCandy: '创建装饰物', eyeCandyName: '装饰物名称', eyeCandyNamePlaceholder: '车站长椅',
   eyeCandyEditorHint: '编辑车站道具和场景物件。一个单位等于一米。', eyeCandyModels: '装饰物模型', eyeCandyModel: '装饰物模型',
   eyeCandySingleModel: '装饰物只能使用一个模型。请导入或选择替换模型。',

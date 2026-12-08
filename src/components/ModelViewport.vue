@@ -10,6 +10,7 @@ import type { PreviewRenderMode, ViewportSettings } from '../lib/viewport-settin
 import { PreviewEnvironmentMap } from '../lib/preview-environment-map'
 import { minecraftAtmosphere } from '../lib/minecraft-sky'
 import { defaultViewportSettings, normalizeViewportSettings } from '../lib/viewport-settings'
+import { mouseControlMode } from '../lib/mouse-control-settings'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { getModelPreview, getModelAsset, inTauri, resolvePreviewPoses, type RailDefinition, type MaterialBinding, type MaterialProperties, type ModelTransform, type RenderStage } from '../lib/projects'
@@ -639,7 +640,7 @@ function changeCamera() {
   camera = props.cameraView && props.cameraView !== 'perspective' ? new THREE.OrthographicCamera(-10,10,10,-10,.01,10000) : new THREE.PerspectiveCamera(45,1,.01,10000)
   camera.position.set(8,4,12)
   pipeline?.setCamera(camera)
-  controls = new OrbitControls(camera,renderer.domElement); controls.enableDamping = true
+  controls = new OrbitControls(camera,renderer.domElement); controls.enableDamping = mouseControlMode.value === 'damping'
   controls.dampingFactor = orbitDamping
   controls.addEventListener('change', onOrbitChange)
   controls.enableRotate = camera instanceof THREE.PerspectiveCamera; controls.target.copy(oldTarget)
@@ -973,6 +974,19 @@ watch(()=>[props.showRails,JSON.stringify(props.previewRail),props.builtInRailId
 watch(()=>props.groundHeight,updateEnvironment)
 watch(()=>[props.selectedPartIds,props.selectedLayer,props.selectedInstanceKey],updateSelection)
 watch(()=>props.doorOffsets,()=>applyDoorPreview())
+watch(mouseControlMode, () => {
+  // Recreate controls to discard any remaining inertia without moving the camera.
+  if (!renderer || !camera || !controls) return
+  const target = controls.target.clone()
+  disposeControls()
+  controls = new OrbitControls(camera, renderer.domElement)
+  controls.target.copy(target)
+  controls.enableDamping = mouseControlMode.value === 'damping'
+  controls.dampingFactor = orbitDamping
+  controls.enableRotate = camera instanceof THREE.PerspectiveCamera
+  controls.addEventListener('change', onOrbitChange)
+  requestRender()
+})
 watch(()=>props.cameraView,changeCamera)
 watch(()=>props.showGrid, value => {
   if (grid) grid.visible = value

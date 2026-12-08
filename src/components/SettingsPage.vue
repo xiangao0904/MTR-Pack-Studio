@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { ArrowLeft, Languages } from '@lucide/vue'
+import { ArrowLeft, Languages, MousePointer2 } from '@lucide/vue'
 import { locale, localeOptions, setLocale, t } from '../i18n'
+
+import { mouseControlMode, setMouseControlMode } from '../lib/mouse-control-settings'
 
 const emit = defineEmits<{ back: [] }>()
 const heading = ref<HTMLHeadingElement>()
@@ -22,10 +24,24 @@ onMounted(() => heading.value?.focus())
         <div class="language-content">
           <h2 id="language-heading">{{ t('language') }}</h2>
           <p id="language-hint">{{ t('languageHint') }}</p>
-          <div class="language-options" role="radiogroup" aria-labelledby="language-heading" aria-describedby="language-hint">
-            <label v-for="option in localeOptions" :key="option.value" class="language-option">
-              <input type="radio" name="app-language" :value="option.value" :checked="locale === option.value" @change="setLocale(option.value)" />
-              <span :lang="option.value">{{ t(option.label) }}</span>
+          <select class="language-select" :value="locale" aria-labelledby="language-heading" aria-describedby="language-hint" @change="setLocale(($event.target as HTMLSelectElement).value as typeof locale)">
+            <option v-for="option in localeOptions" :key="option.value" :value="option.value" :lang="option.value">{{ t(option.label) }}</option>
+          </select>
+        </div>
+      </div>
+      <div class="language-card mouse-control-card">
+        <div class="language-icon"><MousePointer2 :size="23" aria-hidden="true" /></div>
+        <div class="language-content">
+          <h2 id="mouse-control-heading">{{ t('mouseControlMode') }}</h2>
+          <p id="mouse-control-hint">{{ t('mouseControlHint') }}</p>
+          <div class="language-options" role="radiogroup" aria-labelledby="mouse-control-heading" aria-describedby="mouse-control-hint">
+            <label class="language-option">
+              <input type="radio" name="mouse-control-mode" value="direct" :checked="mouseControlMode === 'direct'" @change="setMouseControlMode('direct')" />
+              <span>{{ t('mouseControlDirect') }}</span>
+            </label>
+            <label class="language-option">
+              <input type="radio" name="mouse-control-mode" value="damping" :checked="mouseControlMode === 'damping'" @change="setMouseControlMode('damping')" />
+              <span>{{ t('mouseControlDamping') }}</span>
             </label>
           </div>
         </div>
@@ -74,6 +90,7 @@ h1:focus { outline: none; }
   border-radius: 11px;
   background: #242a30;
 }
+.mouse-control-card { margin-top: 18px; }
 .language-icon {
   display: grid;
   place-items: center;
@@ -88,6 +105,18 @@ h1:focus { outline: none; }
 .language-content { flex: 1; min-width: 0; }
 h2 { margin: 0; font-size: 17px; font-weight: 600; }
 p { margin: 5px 0 17px; color: #b8c1ca; font-size: 13px; }
+.language-select {
+  min-width: 200px;
+  max-width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #4b5662;
+  border-radius: 7px;
+  background: #1c2126;
+  color: #d9e1e9;
+  font: inherit;
+  font-size: 14px;
+  color-scheme: dark;
+}
 .language-options { display: flex; flex-wrap: wrap; gap: 10px; }
 .language-option {
   display: flex;
