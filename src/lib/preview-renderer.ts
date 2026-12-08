@@ -92,7 +92,7 @@ export class PreviewRenderer {
       void main() {
         vec2 velocity = translation + (vUv - 0.5) * zoom;
         float span = length(velocity * resolution);
-        velocity *= min(1.0, 16.0 / max(span, 0.001));
+        velocity *= min(1.0, 22.0 / max(span, 0.001));
         vec4 color = vec4(0.0);
         float total = 0.0;
         for (int i = -3; i <= 3; i++) {

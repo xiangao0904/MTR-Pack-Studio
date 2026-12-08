@@ -871,7 +871,7 @@ function advanceCameraTween(now:number){
     if (previousDepth > camera.near && currentDepth > camera.near) {
       previousTarget.applyMatrix4(previousProjection)
       const zoom = previousProjection.elements[5]! * currentDepth / (camera.projectionMatrix.elements[5]! * previousDepth) - 1
-      const exposure = 15 / Math.max(8, now - (tween.lastFrame ?? tween.start))
+      const exposure = 22 / Math.max(8, now - (tween.lastFrame ?? tween.start))
       pipeline?.setCameraMotion(previousTarget.x * .5 * exposure, previousTarget.y * .5 * exposure, zoom * exposure)
     }
   }
