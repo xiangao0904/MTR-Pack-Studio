@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SaveQueue } from '../src/lib/save-queue.ts'
-import { arrangeConsist, matchesExpression, matchesPlacement } from '../src/lib/train-preview.ts'
+import { arrangeConsist, arrangeLegacyConsist, matchesExpression, matchesPlacement } from '../src/lib/train-preview.ts'
 
 test('flush drains edits arriving during a write and shares concurrent calls', async () => {
   let release
@@ -51,6 +51,16 @@ test('consist repeats definitions and reversal swaps coupling ends', () => {
   assert.equal(positions[1].reversed,true)
 })
 
+test('MTR 3 rules can stack models in a slot and preserve gaps between occupied slots', () => {
+  const rule = preset => ({ preset, offset: 0, whitelist: '', blacklist: '' })
+  const slots = arrangeLegacyConsist({ length: 20, width: 3 }, 4, [
+    { carriage: { id: 'cab' }, rules: [rule('first'), rule('last')] },
+    { carriage: { id: 'detail' }, rules: [rule('first')] },
+    { carriage: { id: 'body' }, rules: [{ ...rule('custom'), whitelist: '3', blacklist: '%1' }] },
+  ])
+  assert.deepEqual(slots.map(slot => slot.z), [30, 10, -10, -30])
+  assert.deepEqual(slots.map(slot => slot.carriages.map(car => car.id)), [['cab', 'detail'], [], ['body'], ['cab']])
+})
 
 test('discard waits for an in-flight save without starting a dirty save', async () => {
   let writes = 0, release

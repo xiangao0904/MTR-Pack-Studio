@@ -68,7 +68,7 @@ let disposed = false
 let hasFramedContent = false
 let activeContentSignature = ''
 let minecraftFramed = false
-let cameraTween: {start: number; fromPosition: THREE.Vector3; toPosition: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromHeight: number; toHeight: number} | undefined
+let cameraTween: {start: number; fromPosition: THREE.Vector3; toPosition: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromHeight: number; toHeight: number; smoothStart?: boolean} | undefined
 let lightingTween: {start: number; from: PreviewLightingMood; to: PreviewLightingMood} | undefined
 function requestRender() {
   if (disposed || !pipeline || frame !== undefined) return
@@ -538,11 +538,17 @@ function updateProjection() {
   else { camera.left = -orthoHeight * aspect / 2; camera.right = orthoHeight * aspect / 2; camera.top = orthoHeight / 2; camera.bottom = -orthoHeight / 2 }
   camera.updateProjectionMatrix()
 }
-function frameContent(animate = true, allowHiddenFallback = false) {
+function frameContent(animate = true, allowHiddenFallback = false, includeGuides = false) {
   if (!camera || !controls) return false
   let box = contentBounds()
   // Establish a view for models saved with all parts hidden.
   if (box.isEmpty() && allowHiddenFallback) box = contentBounds(true)
+  if (includeGuides) {
+    for (const guide of props.guides) {
+      box.expandByPoint(new THREE.Vector3(-guide.width / 2, 0, guide.z - guide.length / 2))
+      box.expandByPoint(new THREE.Vector3(guide.width / 2, 0, guide.z + guide.length / 2))
+    }
+  }
   if (box.isEmpty()) return false
   const fromPosition = camera.position.clone(), fromTarget = controls.target.clone(), fromHeight = orthoHeight
   const center = box.getCenter(new THREE.Vector3()); const extent = box.getSize(new THREE.Vector3())
@@ -800,9 +806,27 @@ function updateSelection() {
 function isVisible(object: THREE.Object3D): boolean { return object.visible && (!object.parent || isVisible(object.parent)) }
 function pointerDown(event:PointerEvent){pointerStart.set(event.clientX,event.clientY)}
 function cancelCameraTween(){cameraTween=undefined}
+function panToCarriage(z: number) {
+  if (!camera || !controls) return
+  orbitSettling = false
+  const fromPosition = camera.position.clone(), fromTarget = controls.target.clone()
+  const toTarget = fromTarget.clone().setZ(z)
+  const toPosition = fromPosition.clone().add(new THREE.Vector3(0, 0, z - fromTarget.z))
+  if (reducedMotion()) {
+    cameraTween = undefined
+    camera.position.copy(toPosition)
+    controls.target.copy(toTarget)
+    camera.lookAt(toTarget)
+  } else {
+    cameraTween = { start: performance.now(), fromPosition, fromTarget, toPosition, toTarget,
+      fromHeight: orthoHeight, toHeight: orthoHeight, smoothStart: true }
+  }
+  requestRender()
+}
 function advanceCameraTween(now:number){
   if(!cameraTween||!camera||!controls)return
-  const tween=cameraTween, progress=Math.min(1,(now-tween.start)/260), eased=1-Math.pow(1-progress,3)
+  const tween=cameraTween, progress=THREE.MathUtils.clamp((now-tween.start)/(tween.smoothStart ? 360 : 260),0,1)
+  const eased = tween.smoothStart ? progress * progress * (3 - 2 * progress) : 1 - Math.pow(1 - progress, 3)
   camera.position.lerpVectors(tween.fromPosition,tween.toPosition,eased)
   controls.target.lerpVectors(tween.fromTarget,tween.toTarget,eased)
   if(camera instanceof THREE.OrthographicCamera){orthoHeight=THREE.MathUtils.lerp(tween.fromHeight,tween.toHeight,eased);updateProjection()}
@@ -863,7 +887,7 @@ watch(()=>props.wireframe,updateWireframe)
 watch(()=>props.settings,updateViewportSettings,{deep:true})
 watch(()=>props.renderMode,()=>{const from=environment?.lightingMood();updateEnvironment();const to=environment?.lightingMood();if(from&&to&&!reducedMotion()){lightingTween={start:performance.now(),from,to};environment?.blendLighting(from,to,0);modeTransitionKey.value++}updateWireframe();if(props.renderMode === 'minecraft' && !minecraftFramed)frameContent()})
 onBeforeUnmount(()=>{disposed=true;generation++;railGeneration++;if(skyTimer!==undefined)clearTimeout(skyTimer);if(thumbnailTimer!==undefined)clearTimeout(thumbnailTimer);stopRendering();resize?.disconnect();disposeControls();pipeline?.dispose();environment?.dispose();environmentMap?.dispose();disposePreviewCache();if(rails){previewRoot.remove(rails);disposeRepeatedRails(rails)}if(railSource)disposeObject(railSource);if(scene)disposeObject(scene);renderer?.domElement.removeEventListener('pointerdown',cancelCameraTween);renderer?.domElement.removeEventListener('wheel',cancelCameraTween);renderer?.dispose();renderer?.domElement.remove()})
-defineExpose({fitView:()=>frameContent()})
+defineExpose({fitView:(includeGuides = false)=>frameContent(true, false, includeGuides), panToCarriage})
 </script>
 <template><div ref="host" class="model-viewport"><div v-if="modeTransitionKey" :key="modeTransitionKey" class="viewport-mode-wash" aria-hidden="true"/><svg class="orientation" viewBox="-45 -45 90 90" aria-hidden="true"><g v-for="axis in orientationAxes" :key="axis.name" :stroke="axis.color" :fill="axis.color"><line x1="0" y1="0" :x2="axis.x" :y2="axis.y" stroke-width="1.6"/><text :x="axis.x * 1.3" :y="axis.y * 1.3 + 4" text-anchor="middle" stroke="none">{{ axis.name }}</text></g></svg><div v-if="!assets.length" class="viewport-empty">{{ t('previewEmpty') }}</div></div></template>
 <style scoped>.orientation{position:absolute;z-index:2;right:12px;top:12px;width:88px;height:88px;pointer-events:none;font-size:11px;font-weight:600}.model-viewport{position:relative;width:100%;height:100%;min-height:220px;overflow:hidden;background:#191b1f}.model-viewport :deep(canvas){display:block;width:100%;height:100%}.viewport-mode-wash{position:absolute;z-index:1;inset:0;pointer-events:none;background:#252930;animation:mode-reveal 260ms ease-out both}@keyframes mode-reveal{from{opacity:.22}to{opacity:0}}.viewport-empty{position:absolute;z-index:1;inset:0;display:grid;place-items:center;color:#77838e;font-size:12px;pointer-events:none}@media(prefers-reduced-motion:reduce){.viewport-mode-wash{animation:none;opacity:0}}</style>

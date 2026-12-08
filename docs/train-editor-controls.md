@@ -8,7 +8,8 @@
 - Undo (`Ctrl+Z`) and Redo (`Ctrl+Shift+Z` or `Ctrl+Y`) include document and visibility changes. Text fields retain normal text editing shortcuts. History is scoped to the current editor session; saves preserve revision checks.
 - Choose Perspective, Front, Back, Left, Right, or Top. Grid and Wireframe are view settings. Fit View (`F`) frames the current carriage or consist.
 - The translucent blue footprint marks each carriage's configured length and width in every render mode. It updates as those dimensions change and remains visible when Grid is off.
-- Open the Consist panel to arrange repeated or reversed carriages and simulate placement rules.
+- Open **Consist** next to **Model Tree** to add existing carriages, reorder them or reverse one position. Use **Whole Train** at the top of the viewport to fit the full consist. Selecting a position pans along the train while keeping the current angle and zoom.
+- Switch the **Consist** tab to **MTR 3 + NTE** to select a base train and preview a car count. The preview shows the result of the carriage and part placement rules at each position.
 
 ## Render modes
 

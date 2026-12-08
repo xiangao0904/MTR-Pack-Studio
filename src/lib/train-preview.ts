@@ -1,4 +1,4 @@
-import type { CarPlacementRule, TrainDefinition } from './projects'
+import type { CarPlacementRule, CarriageDefinition, TrainDefinition } from './projects'
 
 /** MTR filters use one-based positions; negative positions count from the tail. */
 export function expressionStrength(expression: string, position: number, count: number): number {
@@ -41,4 +41,20 @@ export function arrangeConsist(train: TrainDefinition) {
   })
   const center = rear / 2
   return result.map(item => ({ ...item, z: item.z - center }))
+}
+
+/** MTR 3 uses one slot size for the entire train, even when several models share a slot. */
+export function arrangeLegacyConsist(
+  { length, width }: Pick<CarriageDefinition, 'length' | 'width'>,
+  count: number,
+  models: { carriage: CarriageDefinition; rules: CarPlacementRule[] }[],
+) {
+  return Array.from({ length: count }, (_, index) => ({
+    index,
+    length,
+    width,
+    z: ((count - 1) / 2 - index) * length,
+    carriages: models.filter(({ rules }) => rules.some(rule => matchesPlacement(rule, index + 1, count)))
+      .map(({ carriage }) => carriage),
+  }))
 }

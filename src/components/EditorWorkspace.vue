@@ -3,7 +3,6 @@ import { ref } from 'vue'
 
 defineProps<{
   layout?: 'vehicle' | 'static'
-  showViewportTools?: boolean
 }>()
 
 const inspector = ref<HTMLElement>()
@@ -16,9 +15,8 @@ defineExpose({ inspector })
     <slot name="before-body" />
     <div class="editor-workspace__body">
       <aside class="editor-workspace__sidebar"><slot name="sidebar" /></aside>
-      <main :class="['editor-workspace__center', { 'editor-workspace__center--with-tools': showViewportTools }]">
+      <main class="editor-workspace__center">
         <section class="editor-workspace__viewport"><slot name="viewport" /></section>
-        <slot v-if="showViewportTools" name="viewport-tools" />
         <section class="editor-workspace__tree"><slot name="tree" /></section>
         <slot name="status" />
       </main>
@@ -78,9 +76,6 @@ defineExpose({ inspector })
 .editor-workspace--vehicle .editor-workspace__center {
   grid-template-rows: minmax(200px, 1.86fr) minmax(155px, 1fr);
   background: var(--e-bg);
-}
-.editor-workspace--vehicle .editor-workspace__center--with-tools {
-  grid-template-rows: minmax(190px, 1.86fr) 82px minmax(145px, 1fr);
 }
 .editor-workspace--vehicle .editor-workspace__viewport { border-bottom: 1px solid var(--e-border); }
 .editor-workspace--vehicle .editor-workspace__tree {

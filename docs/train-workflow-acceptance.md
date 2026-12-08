@@ -20,11 +20,12 @@ the game profiles checked on this machine.
    imported texture. **UV Flip** updates that layer's preview. Pick a part in the
    viewport or model tree to synchronize selection and edit its placement
    override. Grid, direction and dimension guides help check positioning.
-3. **Preview a consist.** Switch from **Single carriage** to **Preview consist**.
-   Add the selected carriage repeatedly, drag instances into order, reverse an
-   instance or remove it. **Simulate placement** applies carriage and part rules
-   to the preview. This editor arrangement is independent of exported game train
-   configurations.
+3. **Preview a consist.** Open **Consist** next to **Model Tree**. Add an existing
+   carriage repeatedly, drag positions into order, reverse a position or remove it.
+   Switch the viewport to **Whole Train** and select a position to pan to it.
+   Open **MTR 3 + NTE** in the Consist tab to check carriage and part placement
+   rules at a chosen preview car count. The recommended arrangement is independent
+   of exported game train configurations.
 4. **Save and reopen.** Fields save after an 800 ms pause; structural changes save
    immediately. **Ctrl+S** flushes pending work. Returning home, switching projects,
    exporting and closing the desktop window wait for pending saves. A failure

@@ -20,13 +20,13 @@ import { t } from '../i18n'
 import { getProject, getRail, type RailDefinition, attachModelAsset, deleteAsset, listAssets, storeImageBytes, getImageAsset, getModelAsset, getTrain, importModel, updateTrain, type AssetDefinition, type CarPlacementRule, type CarriageDefinition, type ContentEntry, type ModelLayer, type TrainDefinition, type ValidationIssue } from '../lib/projects'
 import { chooseModelImport, chooseTextureImport, useAssetChoices } from '../lib/asset-workflow'
 import { setMaterialTexture } from '../lib/model-material'
-import { arrangeConsist, matchesPlacement } from '../lib/train-preview'
+import { arrangeConsist, arrangeLegacyConsist, matchesPlacement } from '../lib/train-preview'
 import { carriageThumbnailSignature } from '../lib/thumbnail-signature'
 import { isBuiltInRailId } from '../lib/rail-preview-options'
 
 const props = defineProps<{ projectPath: string; entry: ContentEntry }>()
 const emit = defineEmits<{ back: []; export: []; changed: [entry: ContentEntry]; status: [value: 'saving' | 'saved' | 'failed']; error: [message: string]; ready: [] }>()
-type Tab = 'general' | 'models' | 'placement' | 'mtr3'
+type Tab = 'general' | 'models' | 'placement'
 const editorMode = ref<'model' | 'animation'>('model')
 const doorOffsets = ref<DoorPreviewOffset[]>([])
 const train = ref<TrainDefinition>()
@@ -94,7 +94,6 @@ function sceneResizeKey(event: KeyboardEvent) {
   scenePanelHeight.value = clampSceneHeight(scenePanelHeight.value + (event.key === 'ArrowDown' ? 20 : -20))
 }
 const cameraView = ref<'perspective'|'front'|'back'|'left'|'right'|'top'>('perspective')
-const showConsist = ref(false)
 const tab = ref<Tab>('general')
 const assets = ref<Record<string, AssetDefinition>>({})
 const importing = ref(false)
@@ -110,7 +109,7 @@ const previewDone = ref(0)
 const previewTotal = ref(0)
 const carriageQuery = ref('')
 const partQuery = ref('')
-const treeTab = ref<'model' | 'materials'>('model')
+const treeTab = ref<'consist' | 'model' | 'materials'>('model')
 function loadViewFlags() {
   try { const saved = JSON.parse(localStorage.getItem('mtr-pack-studio:view-flags') || '{}'); return Object.fromEntries((['studio','material','minecraft'] as const).map(mode=>[mode,{grid:typeof saved?.[mode]?.grid==='boolean'?saved[mode].grid:mode==='studio',wireframe:saved?.[mode]?.wireframe===true}])) as Record<PreviewRenderMode,{grid:boolean;wireframe:boolean}> } catch { return {studio:{grid:true,wireframe:false},material:{grid:false,wireframe:false},minecraft:{grid:false,wireframe:false}} }
 }
@@ -119,14 +118,21 @@ watch(viewFlags, value=>localStorage.setItem('mtr-pack-studio:view-flags',JSON.s
 const showGrid = computed({get:()=>viewFlags.value[renderMode.value].grid,set:value=>{viewFlags.value[renderMode.value].grid=value}})
 const wireframe = computed({get:()=>viewFlags.value[renderMode.value].wireframe,set:value=>{viewFlags.value[renderMode.value].wireframe=value}})
 const viewMode = ref<'single'|'consist'>('single')
-const simulateRules = ref(false)
+const consistProfile = ref<'recommended' | 'mtr3'>('recommended')
+const legacyPreview = computed(() => consistProfile.value === 'mtr3')
+const legacyCount = ref<number>()
+const defaultLegacyCount = computed(() => Math.max(1, Math.min(64, train.value?.previewConsist.length || 1)))
+const legacySlotIndex = ref(0)
 const selectedInstance = ref(0)
+const carriageToAdd = ref('')
+const isWholeTrain = computed(() => viewMode.value === 'consist')
 const dragIndex = ref<number>()
 const consistKeys = new WeakMap<object, number>()
 let nextConsistKey = 0
 function consistKey(instance: object) { let key = consistKeys.get(instance); if (!key) { key = ++nextConsistKey; consistKeys.set(instance, key) } return key }
 const thumbnails = ref<Record<string,string>>({})
-const viewport = ref<{ fitView: () => void }>()
+const viewport = ref<{ fitView: (includeGuides?: boolean) => void; panToCarriage: (z: number) => void }>()
+let frameOnReady = false
 const editorRoot = ref<HTMLElement>()
 let alive = true
 let operationPromise: Promise<void> | undefined
@@ -145,12 +151,15 @@ const session = useEditorSession(train, {
     if (!train.value?.carriages.some(car => car.id === selectedCarriageId.value)) {
       selectedCarriageId.value = train.value?.carriages[0]?.id ?? ''
     }
+    if (!legacyPreview.value && isWholeTrain.value) restoreConsistSelection()
     if (!layers.value.some(layer => layer.id === selectedLayerId.value)) clearSelection()
     await loadAssets()
   },
 })
 const { canUndo, canRedo, flush, flushEdits, travelHistory } = session
 const carriage = computed(() => train.value?.carriages.find(item => item.id === selectedCarriageId.value))
+const addCarriageId = computed(() => train.value?.carriages.some(car => car.id === carriageToAdd.value)
+  ? carriageToAdd.value : selectedCarriageId.value)
 const modelOffsetAxes = ['axisX', 'axisY', 'axisZ'] as const
 
 function updateModelOffset(axis: number, input: HTMLInputElement) {
@@ -202,10 +211,32 @@ function editDoorAnimation(target: DoorPreviewTarget, changes: Partial<DoorAnima
 }
 const thumbnailModelSignature = computed(() => carriage.value && layers.value.length && layers.value.every(layer => !!assets.value[layer.assetId]) ? carriageThumbnailSignature(carriage.value,assets.value) : undefined)
 const hasModels = (car:CarriageDefinition) => !!(car.bodyModels.length+car.bogie1Models.length+car.bogie2Models.length)
-const previewInstances = computed(() => !train.value ? [] : viewMode.value==='consist' ? arrangeConsist(train.value) : carriage.value ? [{carriage:carriage.value,index:0,z:0,reversed:false}] : [])
+const recommendedInstances = computed(() => train.value ? arrangeConsist(train.value) : [])
+const recommendedSelection = computed(() => recommendedInstances.value.find(item => item.index === selectedInstance.value))
+const legacySlots = computed(() => {
+  const cars = train.value?.carriages ?? []
+  const first = cars[0]
+  if (!first) return []
+  const count = legacyCount.value ?? defaultLegacyCount.value
+  const rules = cars.map(car => {
+    const partRules = [...car.bodyModels, ...car.bogie1Models, ...car.bogie2Models].flatMap(layer =>
+      assets.value[layer.assetId]?.parts.map(part => layer.partRules[part.id] ?? car.placement) ?? [])
+    return { carriage: car, rules: partRules.length ? partRules : [car.placement] }
+  })
+  return arrangeLegacyConsist(first, count, rules)
+})
+const activeLegacySlot = computed(() => legacySlots.value[legacySlotIndex.value] ?? legacySlots.value[0])
+const shownLegacySlots = computed(() => isWholeTrain.value ? legacySlots.value : activeLegacySlot.value ? [activeLegacySlot.value] : [])
+const previewInstances = computed(() => {
+  if (legacyPreview.value) return shownLegacySlots.value.flatMap(slot => slot.carriages.map(car => ({
+    carriage: car, index: slot.index, z: isWholeTrain.value ? slot.z : 0, reversed: false,
+  })))
+  if (isWholeTrain.value) return recommendedInstances.value
+  return carriage.value ? [{ carriage: carriage.value, index: 0, z: 0, reversed: false }] : []
+})
 const viewportAssets = computed(() => previewInstances.value.flatMap(instance => {
   const car = instance.carriage
-  const count = previewInstances.value.length
+  const count = legacySlots.value.length
   const position = instance.index + 1
   const groups = [
     { models: car.bodyModels, offset: 0 },
@@ -214,7 +245,7 @@ const viewportAssets = computed(() => previewInstances.value.flatMap(instance =>
   ]
   return groups.flatMap(group => group.models.map(layer => {
     const asset = assets.value[layer.assetId]
-    const hiddenByPlacement = simulateRules.value
+    const hiddenByPlacement = legacyPreview.value
       ? asset?.parts.filter(part => !matchesPlacement(layer.partRules[part.id] || car.placement, position, count)).map(part => part.id)
       : undefined
     const preview = toPreviewLayer(layer, {
@@ -228,7 +259,15 @@ const viewportAssets = computed(() => previewInstances.value.flatMap(instance =>
     return { ...preview, transform: previewModelTransform(layer, car.modelOffset) }
   }))
 }))
-const viewportGuides=computed(()=>previewInstances.value.map(item=>({key:`${item.index}:${item.carriage.id}`,length:item.carriage.length,width:item.carriage.width,z:item.z,reversed:item.reversed})))
+const viewportGuides = computed(() => legacyPreview.value
+  ? shownLegacySlots.value.map(slot => ({ key: `mtr3:${slot.index}`, length: slot.length, width: slot.width, z: isWholeTrain.value ? slot.z : 0, reversed: false }))
+  : previewInstances.value.map(item => ({ key: `${item.index}:${item.carriage.id}`, length: item.carriage.length, width: item.carriage.width, z: item.z, reversed: item.reversed })))
+const viewportSelectedInstance = computed(() => {
+  if (selectedInstanceKey.value) return selectedInstanceKey.value
+  if (!selectedLayerId.value) return undefined
+  const index = legacyPreview.value ? activeLegacySlot.value?.index : isWholeTrain.value ? recommendedSelection.value?.index : 0
+  return index === undefined ? undefined : `${index}:${selectedLayerId.value}`
+})
 const filteredCarriages = computed(() => train.value?.carriages.filter(item => item.name.toLowerCase().includes(carriageQuery.value.toLowerCase())) || [])
 const triangleCount = computed(() => layers.value.reduce((sum,layer) => sum+(assets.value[layer.assetId]?.parts.reduce((count,part)=>count+part.triangleCount,0)||0),0))
 const slotGroups = computed(() => carriage.value ? [
@@ -286,7 +325,11 @@ function perform(action:()=>void){if(importing.value)return;void immediate(actio
 async function back(){try{await flush();for(const id of replacedAssetCandidates)await pruneReplacedModel(id);emit('back')}catch{/* keep the editor open */}}
 async function focusIssue(issue:ValidationIssue){
   if(issue.carriageId)selectedCarriageId.value=issue.carriageId
-  const field=issue.field||'';tab.value=field.includes('placement')||field.includes('partRules')?'placement':/model|asset|texture|material/i.test(field)?'models':field.includes('mtr3')?'mtr3':'general'
+  const field=issue.field||'';tab.value=field.includes('placement')||field.includes('partRules')?'placement':/model|asset|texture|material/i.test(field)?'models':'general'
+  if (field.startsWith('mtr3')) {
+    treeTab.value = 'consist'
+    await changeConsistProfile('mtr3')
+  }
   const matching=layers.value.find(layer=>layer.id===issue.layerId||field.includes(layer.id));if(matching)selectedLayerId.value=matching.id
   if(field.startsWith('partRules.'))selectedPartId.value=field.slice('partRules.'.length)
   if(field.includes('material'))treeTab.value='materials'
@@ -296,7 +339,17 @@ defineExpose({flush,focusIssue})
 function uniqueId(base:string){const used=new Set(train.value?.carriages.map(car=>car.exportId));let value=base;let n=2;while(used.has(value))value=`${base}_${n++}`;return value}
 function addCarriage(){perform(()=>{if(!train.value)return;const number=train.value.carriages.length+1;const item:CarriageDefinition={id:crypto.randomUUID(),exportId:uniqueId(`carriage_${number}`),name:`${t('carriage')} ${number}`,length:20,width:3,bogie1Position:7,bogie2Position:-7,couplingPadding1:0,couplingPadding2:0,end1:{gangway:false,barrier:false},end2:{gangway:false,barrier:false},placement:{preset:'all',offset:0,whitelist:'',blacklist:''},bodyModels:[],bogie1Models:[],bogie2Models:[]};train.value.carriages.push(item);selectedCarriageId.value=item.id})}
 function duplicateCarriage(){perform(()=>{if(!train.value||!carriage.value)return;const copy=JSON.parse(JSON.stringify(carriage.value)) as CarriageDefinition;copy.id=crypto.randomUUID();copy.name+=` ${t('copySuffix')}`;copy.exportId=uniqueId(`${copy.exportId}_copy`);for(const layer of [...copy.bodyModels,...copy.bogie1Models,...copy.bogie2Models])layer.id=crypto.randomUUID();train.value.carriages.push(copy);selectedCarriageId.value=copy.id;void loadAssets()})}
-function removeCarriage(){perform(()=>{if(!train.value||!carriage.value||train.value.carriages.length===1)return;const id=carriage.value.id;train.value.carriages=train.value.carriages.filter(item=>item.id!==id);train.value.previewConsist=train.value.previewConsist.filter(item=>item.carriageId!==id);selectedCarriageId.value=train.value.carriages[0]!.id})}
+function removeCarriage() {
+  perform(() => {
+    const current = train.value
+    const removed = carriage.value
+    if (!current || !removed || current.carriages.length === 1) return
+    current.carriages = current.carriages.filter(item => item.id !== removed.id)
+    current.previewConsist = current.previewConsist.filter(item => item.carriageId !== removed.id)
+    selectedCarriageId.value = current.carriages[0]!.id
+    if (!legacyPreview.value && isWholeTrain.value) restoreConsistSelection()
+  })
+}
 function moveCarriage(direction:-1|1){perform(()=>{if(!train.value||!carriage.value)return;const index=train.value.carriages.indexOf(carriage.value);const next=index+direction;if(next<0||next>=train.value.carriages.length)return;[train.value.carriages[index],train.value.carriages[next]]=[train.value.carriages[next]!,train.value.carriages[index]!]})}
 function selectLayer(layer:ModelLayer){selectModel(layer.id);tab.value='models'}
 function selectPart(partId:string,layerId=selectedLayerId.value,carriageId=selectedCarriageId.value,instanceKey=''){selectedCarriageId.value=carriageId;selectModel(layerId,partId,instanceKey)}
@@ -327,7 +380,7 @@ function editorShortcut(event:KeyboardEvent){
   const target=event.target instanceof HTMLElement ? event.target : undefined
   const input=target?.closest('input,textarea,select,[contenteditable=true]')
   if(input||event.ctrlKey||event.metaKey||event.altKey)return
-  if(event.key.toLowerCase()==='f')viewport.value?.fitView()
+  if(event.key.toLowerCase()==='f')fitPreview()
 }
 function updateTags(event:Event){if(train.value)train.value.tags=(event.target as HTMLInputElement).value.split(',').map(value=>value.trim()).filter(Boolean)}
 function setPartOverride(enabled: boolean) {
@@ -426,9 +479,117 @@ function setPartRenderStage(value: string) {
     else delete layer.partRenderStages[id]
   }
 }
-function addInstance(){showConsist.value=true;perform(()=>{if(train.value&&carriage.value){train.value.previewConsist.push({carriageId:carriage.value.id,reversed:false});selectedInstance.value=train.value.previewConsist.length-1;viewMode.value='consist'}})}
-function moveInstance(from:number,to:number){perform(()=>{if(!train.value||to<0||to>=train.value.previewConsist.length||from===to)return;const[item]=train.value.previewConsist.splice(from,1);train.value.previewConsist.splice(to,0,item!);selectedInstance.value=to})}
-function removeInstance(){perform(()=>{train.value?.previewConsist.splice(selectedInstance.value,1);selectedInstance.value=Math.max(0,selectedInstance.value-1)})}
+function fitPreview() {
+  if (viewportReady.value) viewport.value?.fitView(isWholeTrain.value || legacyPreview.value)
+  else frameOnReady = true
+}
+function onViewportReady() {
+  viewportReady.value = true
+  if (!frameOnReady) return
+  frameOnReady = false
+  fitPreview()
+}
+async function changeViewMode(mode: typeof viewMode.value) {
+  if (mode === viewMode.value) return
+  if (mode === 'consist' && !legacyPreview.value) restoreConsistSelection()
+  viewMode.value = mode
+  selectedInstanceKey.value = ''
+  await nextTick()
+  fitPreview()
+}
+async function changeConsistProfile(profile: typeof consistProfile.value) {
+  if (profile === consistProfile.value) return
+  consistProfile.value = profile
+  clearSelection()
+  if (legacyPreview.value && activeLegacySlot.value) selectLegacySlot(activeLegacySlot.value.index, false)
+  if (!legacyPreview.value && recommendedSelection.value) selectedCarriageId.value = recommendedSelection.value.carriage.id
+  await nextTick()
+  fitPreview()
+}
+function updateLegacyCount(input: HTMLInputElement) {
+  const count = input.valueAsNumber
+  legacyCount.value = Number.isFinite(count) ? Math.max(1, Math.min(64, Math.round(count))) : undefined
+  input.value = String(legacyCount.value ?? defaultLegacyCount.value)
+  legacySlotIndex.value = Math.min(legacySlotIndex.value, legacySlots.value.length - 1)
+  if (activeLegacySlot.value) selectLegacySlot(activeLegacySlot.value.index, false)
+  void nextTick(fitPreview)
+}
+function focusCarriage(z: number) {
+  if (!isWholeTrain.value) return
+  frameOnReady = false
+  viewport.value?.panToCarriage(z)
+}
+function selectConsistInstance(index: number, pan = true) {
+  const item = recommendedInstances.value.find(instance => instance.index === index)
+  if (!item) return
+  selectedInstance.value = index
+  selectedCarriageId.value = item.carriage.id
+  selectedInstanceKey.value = ''
+  if (pan) focusCarriage(item.z)
+}
+function restoreConsistSelection() {
+  if (recommendedSelection.value?.carriage.id === selectedCarriageId.value) return
+  const item = recommendedInstances.value.find(instance => instance.carriage.id === selectedCarriageId.value)
+    ?? recommendedSelection.value ?? recommendedInstances.value[0]
+  if (item) selectConsistInstance(item.index, false)
+}
+function selectLegacySlot(index: number, pan = true) {
+  const slot = legacySlots.value[index]
+  if (!slot) return
+  legacySlotIndex.value = index
+  if (slot.carriages.length && !slot.carriages.some(car => car.id === selectedCarriageId.value)) {
+    selectedCarriageId.value = slot.carriages[0]!.id
+  }
+  selectedInstanceKey.value = ''
+  if (pan) focusCarriage(slot.z)
+}
+function selectLibraryCarriage(id: string) {
+  selectedCarriageId.value = id
+  if (legacyPreview.value) {
+    const slot = activeLegacySlot.value?.carriages.some(car => car.id === id)
+      ? activeLegacySlot.value : legacySlots.value.find(item => item.carriages.some(car => car.id === id))
+    if (slot) selectLegacySlot(slot.index)
+  } else if (isWholeTrain.value) {
+    const item = recommendedSelection.value?.carriage.id === id
+      ? recommendedSelection.value : recommendedInstances.value.find(instance => instance.carriage.id === id)
+    if (item) selectConsistInstance(item.index)
+  }
+}
+function onViewportSelect(selection: { partId: string; layerId: string; carriageId: string; instanceKey?: string }) {
+  if (isWholeTrain.value && selection.instanceKey) {
+    const index = Number(selection.instanceKey.split(':', 1)[0])
+    if (legacyPreview.value && (treeTab.value === 'consist' || activeLegacySlot.value?.index !== index)) selectLegacySlot(index)
+    if (!legacyPreview.value && (treeTab.value === 'consist' || selectedInstance.value !== index)) selectConsistInstance(index)
+  }
+  selectPart(selection.partId, selection.layerId, selection.carriageId, selection.instanceKey)
+}
+function addInstance() {
+  const current = train.value
+  const carriageId = addCarriageId.value
+  if (!current?.carriages.some(car => car.id === carriageId)) return
+  perform(() => {
+    current.previewConsist.push({ carriageId, reversed: false })
+    selectConsistInstance(current.previewConsist.length - 1)
+  })
+}
+function moveInstance(from: number, to: number) {
+  const instances = train.value?.previewConsist
+  if (!instances?.[from] || to < 0 || to >= instances.length || from === to) return
+  perform(() => {
+    const [item] = instances.splice(from, 1)
+    instances.splice(to, 0, item!)
+    selectConsistInstance(to)
+  })
+}
+function removeInstance() {
+  const instances = train.value?.previewConsist
+  if (!instances?.[selectedInstance.value]) return
+  perform(() => {
+    instances.splice(selectedInstance.value, 1)
+    selectedInstance.value = Math.min(selectedInstance.value, Math.max(0, instances.length - 1))
+    selectConsistInstance(selectedInstance.value)
+  })
+}
 function reverseInstance(){perform(()=>{const item=train.value?.previewConsist[selectedInstance.value];if(item)item.reversed=!item.reversed})}
 function dropInstance(index:number){if(dragIndex.value!==undefined)moveInstance(dragIndex.value,index);dragIndex.value=undefined}
 function onThumbnail(id: string, signature: string, bytes: Uint8Array) {
@@ -459,12 +620,12 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 </script>
 <template>
   <fieldset v-if="train" ref="editorRoot" class="train-editor" :disabled="importing || loading">
-    <EditorWorkspace ref="workspace" layout="vehicle" :show-viewport-tools="showConsist" :style="{'--scene-panel-height': `${scenePanelHeight}px`}">
+    <EditorWorkspace ref="workspace" layout="vehicle" :style="{'--scene-panel-height': `${scenePanelHeight}px`}">
       <template #toolbar>
         <header class="editor-toolbar">
           <div class="tool-group history-tools"><button :disabled="!canUndo" :title="`${t('undo')} (Ctrl+Z)`" @click="travelHistory('undo')"><Undo2 :size="17" /><span>{{ t('undo') }}</span></button><button :disabled="!canRedo" :title="`${t('redo')} (Ctrl+Shift+Z)`" @click="travelHistory('redo')"><Redo2 :size="17" /><span>{{ t('redo') }}</span></button></div>
 
-          <div class="tool-group view-tools"><label class="camera-picker"><Box :size="17" /><select v-model="cameraView" :aria-label="t('perspective')"><option v-for="view in (['perspective','front','back','left','right','top'] as const)" :key="view" :value="view">{{ t(view==='back'?'viewBack':view) }}</option></select></label><button :class="{active:showGrid}" @click="showGrid=!showGrid"><Grid3X3 :size="17" /><span>{{ t('grid') }}</span></button><button :class="{active:showRails}" :aria-pressed="showRails" @click="showRails=!showRails"><TrainTrack :size="17" /><span>{{ t('showRails') }}</span></button><button :class="{active:wireframe}" @click="wireframe=!wireframe"><BoxSelect :size="17" /><span>{{ t('wireframe') }}</span></button><button @click="viewport?.fitView()"><Maximize :size="17" /><span>{{ t('fitView') }}</span></button></div>
+          <div class="tool-group view-tools"><label class="camera-picker"><Box :size="17" /><select v-model="cameraView" :aria-label="t('perspective')"><option v-for="view in (['perspective','front','back','left','right','top'] as const)" :key="view" :value="view">{{ t(view==='back'?'viewBack':view) }}</option></select></label><button :class="{active:showGrid}" @click="showGrid=!showGrid"><Grid3X3 :size="17" /><span>{{ t('grid') }}</span></button><button :class="{active:showRails}" :aria-pressed="showRails" @click="showRails=!showRails"><TrainTrack :size="17" /><span>{{ t('showRails') }}</span></button><button :class="{active:wireframe}" @click="wireframe=!wireframe"><BoxSelect :size="17" /><span>{{ t('wireframe') }}</span></button><button @click="fitPreview"><Maximize :size="17" /><span>{{ t('fitView') }}</span></button></div>
           <ViewportModeControls v-model:mode="renderMode" v-model:settings="viewportSettings[renderMode]" v-model:show-grid="showGrid" v-model:wireframe="wireframe" />
           <div class="tool-spacer" /><button class="editor-export" @click="emit('export')"><Upload :size="18" />{{ t('exportPack') }}</button>
         </header>
@@ -477,23 +638,71 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
         <label class="carriage-search"><Search :size="15" /><input v-model="carriageQuery" :placeholder="t('searchCarriages')" /></label>
         <div class="panel-heading"><strong>{{ t('carriages') }}</strong><button @click="addCarriage"><Plus :size="15" />{{ t('add') }}</button></div>
         <TransitionGroup name="carriage-order" tag="div" class="carriage-cards">
-          <button v-for="item in filteredCarriages" :key="item.id" :class="['carriage-card',{active:item.id===selectedCarriageId}]" @click="selectedCarriageId=item.id">
+          <button v-for="item in filteredCarriages" :key="item.id" :class="['carriage-card',{active:item.id===selectedCarriageId}]" @click="selectLibraryCarriage(item.id)">
             <span class="carriage-preview"><img :src="thumbnails[item.id] || '/images/train-placeholder.svg'" alt="" /></span><span class="carriage-copy"><strong>{{ item.name }}</strong><small>{{ item.exportId }} · {{ item.length }} m</small></span><span class="carriage-number">{{ train.carriages.indexOf(item) + 1 }}</span>
           </button>
         </TransitionGroup>
         <div class="carriage-actions"><button :title="t('moveUp')" @click="moveCarriage(-1)"><ArrowUp :size="16" /></button><button :title="t('moveDown')" @click="moveCarriage(1)"><ArrowDown :size="16" /></button><button :title="t('duplicate')" @click="duplicateCarriage"><Copy :size="16" /><span>{{ t('duplicate') }}</span></button><button :title="t('delete')" :disabled="train.carriages.length===1" @click="removeCarriage"><Trash2 :size="16" /><span>{{ t('delete') }}</span></button></div>
       </template>
       <template #viewport>
-        <ModelViewport v-if="mountViewport && !assetsLoading" ref="viewport" :assets="viewportAssets" :guides="viewportGuides" :show-carriage-footprint="showCarriageFootprint" :selected-part-ids="selectedPartIds" :door-offsets="editorMode === 'animation' ? doorOffsets : undefined" :selected-layer="selectedLayerId" :selected-instance-key="selectedInstanceKey" :render-mode="renderMode" :settings="viewportSettings[renderMode]" :camera-view="cameraView" :show-rails="showRails" :preview-rail="previewRail" :built-in-rail-id="isBuiltInRailId(railModelId) ? railModelId : ''" :show-grid="showGrid" :wireframe="wireframe" :vehicle-lights-on="vehicleLightsOn" :thumbnail-carriage-id="editorMode === 'model' && viewMode==='single' && !simulateRules && !importing && !picker ? selectedCarriageId : undefined" :thumbnail-model-signature="thumbnailModelSignature" :thumbnail-saved-signature="carriage?.thumbnailHash ? carriage.thumbnailModelSignature : undefined" @select="selection=>selectPart(selection.partId,selection.layerId,selection.carriageId,selection.instanceKey)" @clear-selection="clearSelection" @error="emit('error',$event)" @thumbnail="onThumbnail" @progress="(done,total)=>{if(done===0)viewportReady=false;previewDone=done;previewTotal=total}" @ready="viewportReady=true" /><div v-if="assetsLoading || !viewportReady" class="viewport-loading"><LoadingProgress :label="assetsLoading?t('loadingAssets'):t('loadingPreview')" :current="assetsLoading?resourceDone:previewDone" :total="assetsLoading?resourceTotal:previewTotal" /></div><div v-if="renderMode==='minecraft'" :class="['environment-caption',{'with-warning':selectedAsset?.warnings.length}]" :title="t('minecraftPreviewHint')">{{ t('minecraftScale') }}</div><select v-model="editorMode" class="editor-mode" :aria-label="t('editorMode')"><option value="model">{{ t('modelMode') }}</option><option value="animation">{{ t('animationMode') }}</option></select><div v-if="selectedAsset?.warnings.length" class="model-warning"><AlertTriangle :size="15" />{{ selectedAsset.warnings.join(' ') }}</div>
-      </template>
-      <template #viewport-tools>
-        <section class="consist-panel"><div class="consist-heading"><select v-model="viewMode" :aria-label="t('previewConsist')"><option value="single">{{ t('singleCarriage') }}</option><option value="consist">{{ t('previewConsist') }}</option></select><button :class="{active:simulateRules}" @click="simulateRules=!simulateRules">{{ t('simulateRules') }}</button><button @click="addInstance"><Plus :size="13" />{{ t('addSelectedCarriage') }}</button><span class="tool-spacer" /><button :disabled="!train.previewConsist[selectedInstance]" :title="t('reverseCarriage')" @click="reverseInstance"><RotateCw :size="14" /></button><button :disabled="selectedInstance===0" :title="t('moveUp')" @click="moveInstance(selectedInstance,selectedInstance-1)"><ArrowLeft :size="14" /></button><button :disabled="selectedInstance>=train.previewConsist.length-1" :title="t('moveDown')" @click="moveInstance(selectedInstance,selectedInstance+1)"><ChevronRight :size="14" /></button><button :disabled="!train.previewConsist.length" :title="t('delete')" @click="removeInstance"><Trash2 :size="14" /></button></div><TransitionGroup name="consist-order" tag="div" class="consist-items"><button v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" draggable="true" :class="{active:selectedInstance===index}" @dragstart="dragIndex=index" @dragover.prevent @drop.prevent="dropInstance(index)" @click="selectedInstance=index;selectedCarriageId=instance.carriageId"><span>{{ index+1 }}</span>{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}<span>{{ instance.reversed ? '←' : '→' }}</span></button><small v-if="!train.previewConsist.length" key="empty">{{ t('emptyConsist') }}</small></TransitionGroup></section>
+        <ModelViewport v-if="mountViewport && !assetsLoading" ref="viewport" :assets="viewportAssets" :guides="viewportGuides" :show-carriage-footprint="showCarriageFootprint" :selected-part-ids="selectedPartIds" :door-offsets="editorMode === 'animation' ? doorOffsets : undefined" :selected-layer="selectedLayerId" :selected-instance-key="viewportSelectedInstance" :render-mode="renderMode" :settings="viewportSettings[renderMode]" :camera-view="cameraView" :show-rails="showRails" :preview-rail="previewRail" :built-in-rail-id="isBuiltInRailId(railModelId) ? railModelId : ''" :show-grid="showGrid" :wireframe="wireframe" :vehicle-lights-on="vehicleLightsOn" :thumbnail-carriage-id="editorMode === 'model' && !isWholeTrain && !legacyPreview && !importing && !picker ? selectedCarriageId : undefined" :thumbnail-model-signature="thumbnailModelSignature" :thumbnail-saved-signature="carriage?.thumbnailHash ? carriage.thumbnailModelSignature : undefined" @select="onViewportSelect" @clear-selection="clearSelection" @error="emit('error',$event)" @thumbnail="onThumbnail" @progress="(done,total)=>{if(done===0)viewportReady=false;previewDone=done;previewTotal=total}" @ready="onViewportReady" /><div v-if="assetsLoading || !viewportReady" class="viewport-loading"><LoadingProgress :label="assetsLoading?t('loadingAssets'):t('loadingPreview')" :current="assetsLoading?resourceDone:previewDone" :total="assetsLoading?resourceTotal:previewTotal" /></div><div v-if="renderMode==='minecraft'" :class="['environment-caption',{'with-warning':selectedAsset?.warnings.length}]" :title="t('minecraftPreviewHint')">{{ t('minecraftScale') }}</div><div class="viewport-controls"><select v-model="editorMode" class="editor-mode" :aria-label="t('editorMode')"><option value="model">{{ t('modelMode') }}</option><option value="animation">{{ t('animationMode') }}</option></select>
+          <div class="viewport-scope" role="group" :aria-label="t('previewScope')">
+            <button :aria-pressed="!isWholeTrain" @click="changeViewMode('single')">{{ t('singleCarriage') }}</button>
+            <button :aria-pressed="isWholeTrain" @click="changeViewMode('consist')">{{ t('wholeTrain') }}</button>
+          </div>
+        </div><div v-if="selectedAsset?.warnings.length" class="model-warning"><AlertTriangle :size="15" />{{ selectedAsset.warnings.join(' ') }}</div>
       </template>
       <template #tree>
-          <div class="hierarchy-tabs"><button :class="{active:showConsist}" @click="showConsist=!showConsist">{{ t('showConsist') }}</button><button :class="{active:treeTab==='model'}" @click="treeTab='model'">{{ t('modelTree') }}</button><button :class="{active:treeTab==='materials'}" @click="treeTab='materials'">{{ t('materials') }}</button></div>
+        <div class="hierarchy-tabs">
+          <button :class="{active:treeTab==='consist'}" :aria-pressed="treeTab==='consist'" @click="treeTab='consist'">{{ t('consist') }}</button>
+          <span class="hierarchy-divider" aria-hidden="true" />
+          <button :class="{active:treeTab==='model'}" :aria-pressed="treeTab==='model'" @click="treeTab='model'">{{ t('modelTree') }}</button>
+          <button :class="{active:treeTab==='materials'}" :aria-pressed="treeTab==='materials'" @click="treeTab='materials'">{{ t('materials') }}</button>
+        </div>
+        <section v-if="treeTab==='consist'" class="consist-panel" :aria-label="t('consist')">
+          <div class="consist-heading" role="group" :aria-label="t('consistProfile')">
+            <button :aria-pressed="!legacyPreview" @click="changeConsistProfile('recommended')">{{ t('recommendedConsist') }}</button>
+            <button :aria-pressed="legacyPreview" @click="changeConsistProfile('mtr3')">{{ t('mtr3Nte') }}</button>
+          </div>
+          <template v-if="legacyPreview">
+            <div class="consist-heading legacy-settings">
+              <label>{{ t('baseTrainType') }}<input data-field="mtr3BaseTrainType" v-model="train.mtr3BaseTrainType" placeholder="sp1900" /></label>
+              <label>{{ t('previewCarCount') }}<input type="number" min="1" max="64" :value="legacyCount ?? defaultLegacyCount" @change="updateLegacyCount($event.target as HTMLInputElement)" /></label>
+              <button :disabled="!carriage" @click="editorMode='model';tab='placement'">{{ t('placement') }}</button>
+            </div>
+            <div class="consist-items">
+              <button v-for="slot in legacySlots" :key="slot.index" :aria-pressed="activeLegacySlot?.index===slot.index" @click="selectLegacySlot(slot.index)">
+                <span>{{ slot.index + 1 }}</span>{{ slot.carriages.map(car=>car.name).join(', ') || t('emptyCarSlot') }}
+              </button>
+            </div>
+            <p class="consist-note">{{ t('mtr3PreviewHint') }} {{ t('mtr3LengthHint') }}</p>
+          </template>
+          <template v-else>
+            <div class="consist-heading">
+              <select :value="addCarriageId" :aria-label="t('carriageToAdd')" @change="carriageToAdd=($event.target as HTMLSelectElement).value">
+                <option v-for="car in train.carriages" :key="car.id" :value="car.id">{{ car.name }}</option>
+              </select>
+              <button @click="addInstance"><Plus :size="14" />{{ t('addCarriageToConsist') }}</button>
+              <span class="tool-spacer" />
+              <button :disabled="!recommendedSelection" :title="t('reverseCarriage')" :aria-label="t('reverseCarriage')" @click="reverseInstance"><RotateCw :size="14" /></button>
+              <button :disabled="!recommendedSelection || selectedInstance===0" :title="t('moveUp')" :aria-label="t('moveUp')" @click="moveInstance(selectedInstance,selectedInstance-1)"><ArrowLeft :size="14" /></button>
+              <button :disabled="!recommendedSelection || selectedInstance>=train.previewConsist.length-1" :title="t('moveDown')" :aria-label="t('moveDown')" @click="moveInstance(selectedInstance,selectedInstance+1)"><ChevronRight :size="14" /></button>
+              <button :disabled="!recommendedSelection" :title="t('removeFromConsist')" :aria-label="t('removeFromConsist')" @click="removeInstance"><Trash2 :size="14" /></button>
+            </div>
+            <TransitionGroup name="consist-order" tag="div" class="consist-items">
+              <button v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" draggable="true" :aria-pressed="selectedInstance===index"
+                @dragstart="dragIndex=index" @dragend="dragIndex=undefined" @dragover.prevent @drop.prevent="dropInstance(index)" @click="selectConsistInstance(index)">
+                <span>{{ index+1 }}</span>{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}<span>{{ instance.reversed ? '←' : '→' }}</span>
+              </button>
+              <small v-if="!train.previewConsist.length" key="empty">{{ t('emptyConsist') }}</small>
+            </TransitionGroup>
+          </template>
+        </section>
+        <template v-else>
           <label class="tree-search"><Search :size="14" /><input v-model="partQuery" :placeholder="t('searchParts')" /></label>
           <ModelHierarchy v-if="treeTab==='model'" :storage-key="`mtr-pack-studio:tree:${projectPath}:${entry.id}:${selectedCarriageId}`" :name="carriage?.name || ''" :layers="layers" :assets="assets" :query="partQuery" :selected-layer="selectedLayerId" :selected-part="selectedPartId" @select="selectTree" @visibility="setTreeVisibility" />
           <div v-else class="materials-list"><div v-if="!selectedAsset" class="tree-empty">{{ t('selectModelLayer') }}</div><template v-else><MaterialEditor v-for="material in selectedAsset.materials" :key="material.id" :material="material" :binding="selectedLayer?.materialBindings.find(item=>item.materialId===material.id)" @change="(properties,commit) => editMaterial(material.id,properties,commit)" @texture="replaceTexture(material.id,$event)" @pick="openAssetPicker({kind:'texture',materialId:material.id,channel:$event})" @reset="resetTexture(material.id)" /></template></div>
+        </template>
       </template>
       <template #status>
         <footer class="editor-status"><span>{{ layers.length }} {{ t('modelLayers') }}</span><i /> <span>{{ triangleCount.toLocaleString() }} {{ t('triangles') }}</span><i /><span>{{ t('unitsMetres') }}</span><i /><span>+Z {{ t('forward') }}</span><button class="status-back" @click="back"><ArrowLeft :size="13" />{{ t('trains') }}</button><span class="status-right"><Grid3X3 :size="13" />{{ t('gridSize') }}</span></footer>
@@ -505,7 +714,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
       <template #inspector>
         <div class="inspector-properties">
         <DoorPreviewPanel :active="editorMode === 'animation'" :carriage-id="selectedCarriageId" :target="selectedDoorTarget" :layers="carriage?.bodyModels ?? []" @offsets="doorOffsets = $event" @update="editDoorAnimation" />
-        <nav v-show="editorMode === 'model'" class="inspector-tabs"><button v-for="item in (['general','models','placement','mtr3'] as Tab[])" :key="item" :class="{active:tab===item}" @click="tab=item">{{ t(item === 'mtr3' ? 'mtr3Short' : item === 'models' ? 'modelsShort' : item === 'placement' ? 'placementShort' : item) }}</button></nav>
+        <nav v-show="editorMode === 'model'" class="inspector-tabs"><button v-for="item in (['general','models','placement'] as Tab[])" :key="item" :class="{active:tab===item}" @click="tab=item">{{ t(item === 'models' ? 'modelsShort' : item === 'placement' ? 'placementShort' : item) }}</button></nav>
         <div v-show="editorMode === 'model'" class="inspector-content">
           <template v-if="tab==='general'"><section class="inspector-section"><h2>{{ t('train') }}</h2><label>{{ t('trainName') }}<input v-model="train.name" maxlength="80" /></label><label class="color-field">{{ t('color') }}<input type="color" :value="`#${train.color}`" @input="train.color=($event.target as HTMLInputElement).value.slice(1)" /><span class="color-value">#{{ train.color }}</span></label><label>{{ t('exportId') }}<input data-field="exportId" v-model="train.exportId" /></label><label>{{ t('description') }}<textarea v-model="train.description" rows="3" /></label><label>{{ t('tags') }}<input :value="train.tags.join(', ')" @change="updateTags" /></label></section><section v-if="carriage" class="inspector-section"><h2>{{ t('selectedCarriage') }}</h2><label>{{ t('fieldName') }}<input v-model="carriage.name" /></label><label>{{ t('exportId') }}<input v-model="carriage.exportId" /></label><div class="field-grid"><label>{{ t('length') }}<input data-field="length" min="0.1" v-model.number="carriage.length" type="number" step="0.1" /></label><label>{{ t('width') }}<input data-field="width" min="0.1" v-model.number="carriage.width" type="number" step="0.1" /></label><label>{{ t('bogie1') }}<input v-model.number="carriage.bogie1Position" type="number" step="0.1" /></label><label>{{ t('bogie2') }}<input v-model.number="carriage.bogie2Position" type="number" step="0.1" /></label><label>{{ t('frontCoupling') }}<input v-model.number="carriage.couplingPadding1" type="number" min="0" step="0.1" /></label><label>{{ t('rearCoupling') }}<input v-model.number="carriage.couplingPadding2" type="number" min="0" step="0.1" /></label></div>
             <fieldset class="model-offset">
@@ -521,7 +730,6 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
             <label class="switch-row"><span>{{ t('frontGangway') }}</span><input v-model="carriage.end1.gangway" type="checkbox" /></label><label class="switch-row"><span>{{ t('rearGangway') }}</span><input v-model="carriage.end2.gangway" type="checkbox" /></label><label class="switch-row"><span>{{ t('frontBarrier') }}</span><input v-model="carriage.end1.barrier" type="checkbox" /></label><label class="switch-row"><span>{{ t('rearBarrier') }}</span><input v-model="carriage.end2.barrier" type="checkbox" /></label></section></template>
           <template v-else-if="tab==='models' && carriage"><section v-if="selectedLayer" class="inspector-section"><h2>{{ t('renderStage') }}</h2><p class="inspector-hint">{{ t('renderStageHint') }}</p><label>{{ t('modelLayer') }}<select :value="selectedLayer.renderStage || 'EXTERIOR'" @change="selectedLayer.renderStage=($event.target as HTMLSelectElement).value as RenderStage"><option v-for="stage in renderStages" :key="stage.value" :value="stage.value">{{ stage.label }}</option></select></label><label v-if="selectedPartId">{{ t('parts') }}<select :value="selectedPartRenderStage" @change="setPartRenderStage(($event.target as HTMLSelectElement).value)"><option v-if="selectedPartRenderStage === 'mixed'" value="mixed" disabled>{{ t('mixedPartSettings') }}</option><option value="">{{ t('inheritRenderStage') }}</option><option v-for="stage in renderStages" :key="stage.value" :value="stage.value">{{ stage.label }}</option></select></label><label class="switch-row"><span>{{ t('vehicleLights') }}</span><input v-model="vehicleLightsOn" type="checkbox" /></label></section><section v-for="group in slotGroups" :key="group.key" class="model-card"><div class="model-card-head"><h2>{{ group.label }}</h2><button :disabled="importing" @click="addModel(group.key)"><Upload :size="14" />{{ t('importNewModel') }}</button><button :disabled="importing" @click="openAssetPicker({kind:'model',slot:group.key})">{{ t('chooseFromLibrary') }}</button></div><div v-if="!group.layers.length" class="empty-slot"><FileBox :size="22" /><span>{{ t('noModelAssigned') }}</span></div><div v-for="layer in group.layers" :key="layer.id" :class="['model-layer-card',{active:layer.id===selectedLayerId}]" @click="selectLayer(layer)"><div class="layer-title"><button :aria-label="`${t('toggleVisibility')} ${layer.name}`" @click.stop="toggleVisibility(layer.id)"><component :is="layer.visible?Eye:EyeOff" :size="15" /></button><span><input v-model="layer.name" :aria-label="t('fieldName')" @click.stop /><small>{{ assets[layer.assetId]?.sourceFormat?.toUpperCase() }}</small></span><ChevronRight :size="15" /></div><label class="switch-row"><span><Eye :size="15" />{{ t('visible') }}</span><input :checked="layer.visible" type="checkbox" @change="toggleVisibility(layer.id)" /></label><label class="model-file">{{ t('modelFile') }}<input readonly :value="assets[layer.assetId]?.name || layer.name" /></label><label class="switch-row"><span>{{ t('flipV') }}</span><input v-model="layer.flipTextureV" type="checkbox" /></label><div class="layer-actions"><button @click.stop="addModel(group.key,layer)">{{ t('replaceModel') }}</button><button @click.stop="openAssetPicker({kind:'model',slot:group.key,replace:layer})">{{ t('chooseFromLibrary') }}</button><button :title="t('delete')" @click.stop="removeLayer(layer)"><Trash2 :size="13" /></button></div><button class="binding-row" @click.stop="selectedLayerId=layer.id;treeTab='materials'"><span>{{ t('materialBindings') }}</span><span>{{ assets[layer.assetId]?.materials?.length || 0 }} <ChevronRight :size="14" /></span></button><div v-if="assets[layer.assetId]?.warnings.length" class="inline-warning"><AlertTriangle :size="14" />{{ assets[layer.assetId]?.warnings[0] }}</div></div></section></template>
           <template v-else-if="tab==='placement'"><label v-if="selectedPartId" class="switch-row"><span>{{ t('overridePlacement') }}</span><input type="checkbox" :checked="selectedPartRuleCount === selectedPartIds.length" :indeterminate="selectedPartRuleCount > 0 && selectedPartRuleCount < selectedPartIds.length" @change="setPartOverride(($event.target as HTMLInputElement).checked)" /></label><p v-if="selectedPartId&&!placementRule" class="inspector-hint">{{ t('inheritsPlacement') }}</p><section v-if="placementRule" class="inspector-section"><h2>{{ selectedPartId ? t('partPlacement') : t('carriagePlacement') }}</h2><p class="inspector-hint">{{ selectedPartId ? t('partPlacementHint') : t('carriagePlacementHint') }}</p><label>{{ t('preset') }}<select :value="placementRule.preset" @change="editPlacement('preset',($event.target as HTMLSelectElement).value as CarPlacementRule['preset'])"><option value="all">{{ t('allCars') }}</option><option value="first">{{ t('firstCar') }}</option><option value="last">{{ t('lastCar') }}</option><option value="odd">{{ t('oddCars') }}</option><option value="even">{{ t('evenCars') }}</option><option value="every">{{ t('everyCars') }}</option><option value="custom">{{ t('custom') }}</option></select></label><div v-if="placementRule.preset==='every'" class="field-grid"><label>{{ t('interval') }}<input :value="placementRule.every" @input="editPlacement('every',($event.target as HTMLInputElement).valueAsNumber || undefined)" type="number" min="1" /></label><label>{{ t('offset') }}<input :value="placementRule.offset" @input="editPlacement('offset',($event.target as HTMLInputElement).valueAsNumber || 0)" type="number" /></label></div><template v-if="placementRule.preset==='custom'"><p class="inspector-hint">{{ t('advancedPlacementHint') }}</p><label>{{ t('whitelist') }}<input :value="placementRule.whitelist" @input="editPlacement('whitelist',($event.target as HTMLInputElement).value)" placeholder="1,-1,%2" /></label><label>{{ t('blacklist') }}<input :value="placementRule.blacklist" @input="editPlacement('blacklist',($event.target as HTMLInputElement).value)" placeholder="2,%4" /></label></template></section></template>
-          <template v-else-if="tab==='mtr3'"><section class="inspector-section"><h2>{{ t('mtr3Compatibility') }}</h2><p class="inspector-hint">{{ t('mtr3Hint') }}</p><label>{{ t('baseTrainType') }}<input data-field="mtr3BaseTrainType" v-model="train.mtr3BaseTrainType" placeholder="sp1900" /></label><div class="compat-note"><AlertTriangle :size="17" /><span>{{ t('mtr3LengthHint') }}</span></div></section></template>
         </div>
         </div>
       </template>
@@ -564,15 +772,29 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .carriage-copy{flex:1;min-width:0}.carriage-copy strong,.carriage-copy small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.carriage-copy strong{font-size:12px;font-weight:500;line-height:1.5}.carriage-copy small{margin-top:4px;font-size:9px;color:var(--e-quiet)}.carriage-card.active .carriage-copy small{color:var(--e-muted)}.carriage-number{align-self:flex-start;margin-top:2px;color:var(--e-quiet);font-size:9px}
 .carriage-actions{display:grid;grid-template-columns:28px 28px 1fr 1fr;gap:3px;flex:none;margin-top:8px;padding-top:8px;border-top:1px solid var(--e-border)}
 .carriage-actions button{height:29px;display:flex;align-items:center;justify-content:center;gap:4px;padding:0 3px;border:0;border-radius:4px;background:transparent;color:var(--e-muted);font-size:9px}.carriage-actions svg{width:14px;height:14px;flex:none}.carriage-actions button:hover:not(:disabled){background:var(--e-hover);color:var(--e-text)}
-.editor-mode{position:absolute;z-index:2;top:10px;left:12px;min-height:29px;padding:0 8px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-surface);color:var(--e-text);font:inherit;font-size:12px;cursor:pointer}.editor-mode:hover,.editor-mode:focus-visible{border-color:var(--e-muted)}
+.viewport-controls{position:absolute;z-index:2;top:10px;left:12px;right:100px;display:flex;flex-wrap:wrap;align-items:center;gap:6px;pointer-events:none}
+.editor-mode,.viewport-scope{min-height:29px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-surface);color:var(--e-text);pointer-events:auto}
+.editor-mode{padding:0 8px;font:inherit;cursor:pointer}.editor-mode:hover,.editor-mode:focus-visible{border-color:var(--e-muted)}
+.viewport-scope{display:inline-flex;align-items:stretch;padding:2px;gap:2px}
+.viewport-scope button{border:0;border-radius:3px;background:transparent;color:var(--e-muted);padding:0 7px;font:inherit;white-space:nowrap}
+.viewport-scope button:hover,.viewport-scope button[aria-pressed=true]{background:var(--e-selected);color:var(--e-text)}
 .model-warning{position:absolute;left:12px;right:12px;bottom:10px;display:flex;align-items:flex-start;gap:7px;padding:7px 9px;border:1px solid #665a42;border-radius:4px;background:#302b23ef;color:#cfba91;font-size:10px;line-height:1.5}.model-warning svg,.inline-warning svg,.compat-note svg{flex:none;margin-top:1px}
 .environment-caption{position:absolute;right:12px;bottom:10px;padding:5px 8px;border-radius:3px;background:#1b1c1fcc;color:#d0d1d6;font-size:10px}.environment-caption.with-warning{bottom:65px}
 .hierarchy-tabs{height:35px;flex:none;display:flex;align-items:stretch;padding:0 10px;border-bottom:1px solid var(--e-border)}
-.hierarchy-tabs button{border:0;border-bottom:1px solid transparent;background:transparent;color:var(--e-quiet);padding:0 11px;font-size:12px}.hierarchy-tabs button.active{color:var(--e-text);border-bottom-color:#c2c4cb}.hierarchy-tabs button:hover{color:var(--e-text)}.hierarchy-tabs button:first-child{order:2;margin-left:auto;font-size:10px}.tree-search{height:28px;margin:8px 10px 6px}
+.hierarchy-tabs button{border:0;border-bottom:1px solid transparent;background:transparent;color:var(--e-quiet);padding:0 11px;font-size:12px}.hierarchy-tabs button.active{color:var(--e-text);border-bottom-color:#c2c4cb}.hierarchy-tabs button:hover{color:var(--e-text)}.tree-search{height:28px;margin:8px 10px 6px}
+.hierarchy-divider{align-self:center;height:14px;width:1px;margin:0 4px;background:var(--e-border)}
 .materials-list{min-height:0;overflow:auto;padding:0 10px 8px}.material-row{display:flex;align-items:center;gap:9px;padding:8px 3px;border-bottom:1px solid var(--e-border);color:var(--e-text)}.material-row>span:nth-child(2){flex:1;min-width:0}.material-row strong,.material-row small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.material-row strong{font-size:12px;font-weight:500}.material-row small{font-size:10px;color:var(--e-quiet);margin-top:4px}.material-swatch{width:24px;height:24px;flex:none;border:1px solid var(--e-border);border-radius:3px}
 .material-row button,.layer-actions button{display:flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:27px;padding:0 7px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-raised);color:var(--e-muted);font-size:10px}.material-row button:hover,.layer-actions button:hover{background:var(--e-hover);color:var(--e-text)}.tree-empty{display:grid;place-items:center;min-height:90px;color:var(--e-quiet);font-size:12px}
-.consist-panel{min-width:0;overflow:hidden;padding:7px 10px;border-bottom:1px solid var(--e-border);background:var(--e-surface)}.consist-heading{display:flex;align-items:center;gap:4px;font-size:10px}.consist-heading select{max-width:128px;border:0;background:var(--e-surface);color:var(--e-text);font:inherit;padding:3px}
-.consist-heading button{height:25px;display:flex;align-items:center;gap:4px;padding:0 5px;border:0;border-radius:3px;background:transparent;color:var(--e-muted);font-size:10px;white-space:nowrap}.consist-heading button:hover,.consist-heading button.active{background:var(--e-hover);color:var(--e-text)}.consist-items{display:flex;align-items:center;gap:5px;overflow-x:auto;margin-top:5px}.consist-items button{display:flex;align-items:center;gap:8px;white-space:nowrap;padding:6px 8px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-raised);color:var(--e-muted);font-size:10px}.consist-items button.active{border-color:#777983;background:var(--e-selected);color:var(--e-text)}.consist-items button span,.consist-items small{color:var(--e-quiet)}
+.consist-panel{min-width:0;overflow:auto;display:grid;align-content:start;gap:8px;padding:9px 12px;background:var(--e-surface)}
+.consist-heading{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.consist-heading select,.consist-heading input{min-height:26px;max-width:135px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-bg);color:var(--e-text);font:inherit;padding:3px 6px}
+.consist-heading button{min-height:26px;display:flex;align-items:center;gap:4px;padding:0 6px;border:1px solid var(--e-border);border-radius:3px;background:transparent;color:var(--e-muted);font:inherit;white-space:nowrap}
+.consist-heading button:hover:not(:disabled),.consist-heading button[aria-pressed=true]{background:var(--e-selected);color:var(--e-text)}
+.legacy-settings label{display:flex;align-items:center;gap:6px;color:var(--e-muted)}.legacy-settings input[type=number]{width:52px}
+.consist-items{display:flex;align-items:center;gap:6px;overflow-x:auto;padding:2px}
+.consist-items button{display:flex;align-items:center;gap:8px;white-space:nowrap;padding:7px 9px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-raised);color:var(--e-muted);font:inherit}
+.consist-items button[aria-pressed=true]{border-color:#777983;background:var(--e-selected);color:var(--e-text)}.consist-items button span,.consist-items small,.consist-note{color:var(--e-quiet)}
+.consist-note{margin:0;font-size:11px;line-height:1.45}
 @media(prefers-reduced-motion:reduce){.carriage-order-move,.consist-order-move,.carriage-order-enter-active,.carriage-order-leave-active,.consist-order-enter-active,.consist-order-leave-active{transition:none!important}}
 .editor-status{position:absolute;left:0;right:0;bottom:0;height:25px;display:flex;align-items:center;gap:9px;padding:0 12px;border-top:1px solid var(--e-border);background:var(--e-surface);color:var(--e-quiet);font-size:10px}.editor-status i{width:2px;height:2px;border-radius:50%;background:var(--e-quiet)}.status-back{display:flex;align-items:center;gap:5px;margin-left:auto;padding:2px 6px;border:0;border-radius:3px;background:transparent;color:var(--e-muted);font-size:10px}.status-back:hover{background:var(--e-hover)}.status-right{display:flex;align-items:center;gap:5px;margin-left:8px}
 .scene-panel,.inspector-properties{display:flex;flex-direction:column;min-height:0;overflow:hidden}.scene-panel-title{height:38px;flex:none;display:flex;align-items:center;padding:0 13px;border-bottom:1px solid var(--e-border);color:var(--e-text);font-size:12px;font-weight:600}.scene-panel-content{min-height:0;overflow:auto}.inspector-splitter{display:grid;place-items:center;touch-action:none;cursor:row-resize;background:var(--e-bg);border-top:1px solid var(--e-border);border-bottom:1px solid var(--e-border)}.inspector-splitter:hover,.inspector-splitter:focus-visible{background:var(--e-hover);outline:none}.inspector-splitter span{width:34px;height:2px;border-radius:3px;background:var(--e-quiet)}.inspector-splitter:hover span,.inspector-splitter:focus-visible span{background:var(--e-text)}.inspector-tabs{height:38px;flex:none;display:grid;grid-template-columns:repeat(4,1fr);padding:0 6px;border-bottom:1px solid var(--e-border)}
