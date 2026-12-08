@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js'
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js'
 import { createPreviewLighting } from './preview-lighting.ts'
 import { PreviewIndirectPass } from './preview-indirect.ts'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
@@ -69,6 +70,40 @@ export class PreviewRenderer {
   private ao: PreviewAO
   private output = new OutputPass()
   private aa = new SMAAPass()
+  private motionBlur = new ShaderPass({
+    uniforms: {
+      tDiffuse: { value: null },
+      translation: { value: new THREE.Vector2() },
+      zoom: { value: 0 },
+      resolution: { value: new THREE.Vector2(1, 1) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform sampler2D tDiffuse;
+      uniform vec2 translation, resolution;
+      uniform float zoom;
+      void main() {
+        vec2 velocity = translation + (vUv - 0.5) * zoom;
+        float span = length(velocity * resolution);
+        velocity *= min(1.0, 16.0 / max(span, 0.001));
+        vec4 color = vec4(0.0);
+        float total = 0.0;
+        for (int i = -3; i <= 3; i++) {
+          float weight = 4.0 - abs(float(i));
+          color += texture2D(tDiffuse, vUv + velocity * (float(i) / 6.0)) * weight;
+          total += weight;
+        }
+        gl_FragColor = color / total;
+      }
+    `,
+  })
   private indirect: PreviewIndirectPass
   private base: RenderPass
   readonly lighting = createPreviewLighting()
@@ -103,7 +138,9 @@ export class PreviewRenderer {
     }
     this.beauty.render = (...args) => { this.lighting.previewGIIntensity.value = this.indirectIntensity; beautyRender(...args) }
     this.composer.addPass(this.ao); this.composer.addPass(this.base); this.composer.addPass(this.indirect)
-    this.composer.addPass(this.beauty); this.composer.addPass(this.aa); this.composer.addPass(this.output)
+    this.motionBlur.enabled = false
+    this.composer.addPass(this.beauty); this.composer.addPass(this.aa)
+    this.composer.addPass(this.motionBlur); this.composer.addPass(this.output)
   }
 
   setCamera(camera: THREE.Camera) {
@@ -122,8 +159,16 @@ export class PreviewRenderer {
     this.base.enabled = this.indirect.enabled = this.indirectIntensity > 0
   }
   clearMaterials() { this.ao.clearMaterials() }
+  setCameraMotion(x = 0, y = 0, zoom = 0) {
+    const uniforms = this.motionBlur.uniforms
+    const resolution = this.lighting.previewResolution.value
+    this.motionBlur.enabled = Math.max(Math.abs(x), Math.abs(y), Math.abs(zoom)) * Math.max(resolution.x, resolution.y) > .75
+    uniforms.resolution.value.copy(resolution)
+    uniforms.translation.value.set(x, y)
+    uniforms.zoom.value = zoom
+  }
   render() { this.composer.render() }
-  dispose() { this.base.dispose(); this.indirect.dispose(); this.aa.dispose(); this.beauty.dispose(); this.ao.dispose(); this.output.dispose(); this.composer.dispose() }
+  dispose() { this.base.dispose(); this.indirect.dispose(); this.aa.dispose(); this.motionBlur.dispose(); this.beauty.dispose(); this.ao.dispose(); this.output.dispose(); this.composer.dispose() }
 }
 
 export function filterModelTextures(root: THREE.Object3D, maxAnisotropy: number, pixelated = false) {

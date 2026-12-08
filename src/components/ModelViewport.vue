@@ -68,7 +68,7 @@ let disposed = false
 let hasFramedContent = false
 let activeContentSignature = ''
 let minecraftFramed = false
-let cameraTween: {start: number; fromPosition: THREE.Vector3; toPosition: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromHeight: number; toHeight: number; duration?: number; carriagePan?: boolean} | undefined
+let cameraTween: {start: number; fromPosition: THREE.Vector3; toPosition: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromHeight: number; toHeight: number; duration?: number; carriagePan?: boolean; lastFrame?: number} | undefined
 let lightingTween: {start: number; from: PreviewLightingMood; to: PreviewLightingMood} | undefined
 function requestRender() {
   if (disposed || !pipeline || frame !== undefined) return
@@ -84,6 +84,7 @@ function renderFrame(now: number) {
   const activeCamera = camera
   if (disposed || !activeCamera) { frame = undefined; return }
 
+  pipeline?.setCameraMotion()
   advanceCameraTween(now)
   if (lightingTween && environment) {
     const { start, from, to } = lightingTween
@@ -92,7 +93,7 @@ function renderFrame(now: number) {
     if (progress === 1) lightingTween = undefined
   }
   // Scene-only redraws should not advance damping left over from an earlier drag.
-  if (controls && orbitSettling) {
+  if (controls && orbitSettling && !cameraTween) {
     // Keep the damping duration consistent when the renderer misses frames.
     const elapsed = previousOrbitFrameTime === undefined ? 1000 / 60 : Math.min(200, now - previousOrbitFrameTime)
     controls.dampingFactor = 1 - Math.pow(1 - orbitDamping, elapsed * 60 / 1000)
@@ -572,6 +573,7 @@ function frameContent(animate = true, allowHiddenFallback = false, includeGuides
   const toPosition = camera.position.clone(), toTarget = controls.target.clone(), toHeight = orthoHeight
   cameraTween = undefined
   if (animate && !reducedMotion()) {
+    orbitSettling = false
     camera.position.copy(fromPosition); controls.target.copy(fromTarget); orthoHeight = fromHeight; updateProjection(); camera.lookAt(fromTarget)
     cameraTween = {start: performance.now(), fromPosition, toPosition, fromTarget, toTarget, fromHeight, toHeight, duration: includeGuides ? 720 : 260}
   }
@@ -852,11 +854,28 @@ function panToCarriage(z: number, length: number, width: number, closeUp: boolea
 function advanceCameraTween(now:number){
   if(!cameraTween||!camera||!controls)return
   const tween=cameraTween, progress=THREE.MathUtils.clamp((now-tween.start)/(tween.duration ?? 260),0,1)
+  const blur = progress < 1 && !reducedMotion()
+  const previousView = blur ? camera.matrixWorldInverse.clone() : undefined
+  const previousProjection = blur ? camera.projectionMatrix.clone() : undefined
   const eased = progress ** 3 * (10 - 15 * progress + 6 * progress ** 2)
   camera.position.lerpVectors(tween.fromPosition,tween.toPosition,eased)
   controls.target.lerpVectors(tween.fromTarget,tween.toTarget,eased)
   if(camera instanceof THREE.OrthographicCamera){orthoHeight=THREE.MathUtils.lerp(tween.fromHeight,tween.toHeight,eased);updateProjection()}
   camera.lookAt(controls.target)
+  if (previousView && previousProjection) {
+    // Approximate the screen motion at the focus plane and normalize to a short exposure.
+    const previousTarget = controls.target.clone().applyMatrix4(previousView)
+    const perspective = camera instanceof THREE.PerspectiveCamera
+    const previousDepth = perspective ? -previousTarget.z : 1
+    const currentDepth = perspective ? camera.position.distanceTo(controls.target) : 1
+    if (previousDepth > camera.near && currentDepth > camera.near) {
+      previousTarget.applyMatrix4(previousProjection)
+      const zoom = previousProjection.elements[5]! * currentDepth / (camera.projectionMatrix.elements[5]! * previousDepth) - 1
+      const exposure = 15 / Math.max(8, now - (tween.lastFrame ?? tween.start))
+      pipeline?.setCameraMotion(previousTarget.x * .5 * exposure, previousTarget.y * .5 * exposure, zoom * exposure)
+    }
+  }
+  tween.lastFrame = now
   if(progress===1)cameraTween=undefined
 }
 function click(event: MouseEvent) {
