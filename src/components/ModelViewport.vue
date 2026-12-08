@@ -68,7 +68,7 @@ let disposed = false
 let hasFramedContent = false
 let activeContentSignature = ''
 let minecraftFramed = false
-let cameraTween: {start: number; fromPosition: THREE.Vector3; toPosition: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromHeight: number; toHeight: number; smoothStart?: boolean} | undefined
+let cameraTween: {start: number; fromPosition: THREE.Vector3; toPosition: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; fromHeight: number; toHeight: number; duration?: number; carriagePan?: boolean} | undefined
 let lightingTween: {start: number; from: PreviewLightingMood; to: PreviewLightingMood} | undefined
 function requestRender() {
   if (disposed || !pipeline || frame !== undefined) return
@@ -554,8 +554,10 @@ function frameContent(animate = true, allowHiddenFallback = false, includeGuides
   const fromHeight = camera instanceof THREE.OrthographicCamera ? orthoHeight / camera.zoom : orthoHeight
   const center = box.getCenter(new THREE.Vector3()); const extent = box.getSize(new THREE.Vector3())
   const size = Math.max(2, extent.length()); camera.near = .01; camera.far = Math.max(1000, size * 20)
-  if (camera instanceof THREE.PerspectiveCamera) positionCamera(camera, box, props.renderMode)
-  else {
+  if (camera instanceof THREE.PerspectiveCamera) {
+    positionCamera(camera, box, props.renderMode)
+    if (includeGuides) camera.position.lerp(center, .12)
+  } else {
     const directions = {front: [0,0,1], back: [0,0,-1], left: [1,0,0], right: [-1,0,0], top: [0,1,0]} as const
     const view = props.cameraView === 'perspective' ? 'front' : props.cameraView ?? 'front'
     camera.up.set(0, view === 'top' ? 0 : 1, view === 'top' ? -1 : 0)
@@ -571,7 +573,7 @@ function frameContent(animate = true, allowHiddenFallback = false, includeGuides
   cameraTween = undefined
   if (animate && !reducedMotion()) {
     camera.position.copy(fromPosition); controls.target.copy(fromTarget); orthoHeight = fromHeight; updateProjection(); camera.lookAt(fromTarget)
-    cameraTween = {start: performance.now(), fromPosition, toPosition, fromTarget, toTarget, fromHeight, toHeight}
+    cameraTween = {start: performance.now(), fromPosition, toPosition, fromTarget, toTarget, fromHeight, toHeight, duration: includeGuides ? 720 : 260}
   }
   requestRender()
   return true
@@ -823,12 +825,12 @@ function panToCarriage(z: number, length: number, width: number, closeUp: boolea
   let toHeight = orthoHeight
   if (closeUp) {
     const aspect = Math.max(.1, (host.value?.clientWidth || 1) / (host.value?.clientHeight || 1))
-    const height = Math.max(width, length / aspect, 2) * 1.5
+    const height = Math.max(width, length / aspect, 2) * 1.2
     toTarget.set(0, Math.max(1, width / 2), z)
     if (camera instanceof THREE.PerspectiveCamera) {
-      offset.setLength(height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2))) + length / 3)
+      offset.setLength(height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2))) + length / 6)
     } else toHeight = height * camera.zoom
-  } else if (cameraTween?.smoothStart) {
+  } else if (cameraTween?.carriagePan) {
     offset.copy(cameraTween.toPosition).sub(cameraTween.toTarget)
     toTarget.copy(cameraTween.toTarget).z = z
     toHeight = cameraTween.toHeight
@@ -843,14 +845,14 @@ function panToCarriage(z: number, length: number, width: number, closeUp: boolea
     camera.lookAt(toTarget)
   } else {
     cameraTween = { start: performance.now(), fromPosition, fromTarget, toPosition, toTarget,
-      fromHeight: orthoHeight, toHeight, smoothStart: true }
+      fromHeight: orthoHeight, toHeight, duration: closeUp ? 720 : 560, carriagePan: true }
   }
   requestRender()
 }
 function advanceCameraTween(now:number){
   if(!cameraTween||!camera||!controls)return
-  const tween=cameraTween, progress=THREE.MathUtils.clamp((now-tween.start)/(tween.smoothStart ? 360 : 260),0,1)
-  const eased = progress * progress * (3 - 2 * progress)
+  const tween=cameraTween, progress=THREE.MathUtils.clamp((now-tween.start)/(tween.duration ?? 260),0,1)
+  const eased = progress ** 3 * (10 - 15 * progress + 6 * progress ** 2)
   camera.position.lerpVectors(tween.fromPosition,tween.toPosition,eased)
   controls.target.lerpVectors(tween.fromTarget,tween.toTarget,eased)
   if(camera instanceof THREE.OrthographicCamera){orthoHeight=THREE.MathUtils.lerp(tween.fromHeight,tween.toHeight,eased);updateProjection()}

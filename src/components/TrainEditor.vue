@@ -477,9 +477,9 @@ function setPartRenderStage(value: string) {
     else delete layer.partRenderStages[id]
   }
 }
-let carriageFocused = false
+const carriageFocused = ref(false)
 function fitPreview() {
-  carriageFocused = false
+  carriageFocused.value = false
   if (viewportReady.value) viewport.value?.fitView(isWholeTrain.value || legacyPreview.value)
   else frameOnReady = true
 }
@@ -517,8 +517,18 @@ function updateLegacyCount(input: HTMLInputElement) {
 function focusCarriage(z: number, length: number, width: number) {
   if (!isWholeTrain.value) return
   frameOnReady = false
-  viewport.value?.panToCarriage(z, length, width, !carriageFocused)
-  carriageFocused = true
+  viewport.value?.panToCarriage(z, length, width, !carriageFocused.value)
+  carriageFocused.value = true
+}
+function toggleConsistSelection(index: number) {
+  const currentIndex = legacyPreview.value ? activeLegacySlot.value?.index : selectedInstance.value
+  if (isWholeTrain.value && carriageFocused.value && currentIndex === index) {
+    clearSelection()
+    fitPreview()
+    return
+  }
+  if (legacyPreview.value) selectLegacySlot(index)
+  else selectConsistInstance(index)
 }
 function selectConsistInstance(index: number, pan = true) {
   const item = recommendedInstances.value.find(instance => instance.index === index)
@@ -559,10 +569,33 @@ function selectLibraryCarriage(id: string) {
 function onViewportSelect(selection: { partId: string; layerId: string; carriageId: string; instanceKey?: string }) {
   if (isWholeTrain.value && selection.instanceKey) {
     const index = Number(selection.instanceKey.split(':', 1)[0])
-    if (legacyPreview.value && (!carriageFocused || treeTab.value === 'consist' || activeLegacySlot.value?.index !== index)) selectLegacySlot(index)
-    if (!legacyPreview.value && (!carriageFocused || treeTab.value === 'consist' || selectedInstance.value !== index)) selectConsistInstance(index)
+    if (treeTab.value === 'consist' && carriageFocused.value &&
+      index === (legacyPreview.value ? activeLegacySlot.value?.index : selectedInstance.value)) {
+      toggleConsistSelection(index)
+      return
+    }
+    if (legacyPreview.value && (!carriageFocused.value || treeTab.value === 'consist' || activeLegacySlot.value?.index !== index)) selectLegacySlot(index)
+    if (!legacyPreview.value && (!carriageFocused.value || treeTab.value === 'consist' || selectedInstance.value !== index)) selectConsistInstance(index)
   }
   selectPart(selection.partId, selection.layerId, selection.carriageId, selection.instanceKey)
+}
+const addCarriageMenu = ref<HTMLElement>()
+function toggleAddCarriageMenu(event: MouseEvent) {
+  const menu = addCarriageMenu.value
+  if (!menu || !(event.currentTarget instanceof HTMLElement)) return
+  if (menu.matches(':popover-open')) {
+    menu.hidePopover()
+    return
+  }
+  const anchor = event.currentTarget.getBoundingClientRect()
+  menu.showPopover({ source: event.currentTarget })
+  const { width, height } = menu.getBoundingClientRect()
+  menu.style.left = Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)) + 'px'
+  menu.style.top = (anchor.bottom + height + 14 < window.innerHeight ? anchor.bottom + 6 : Math.max(8, anchor.top - height - 6)) + 'px'
+}
+function addFromCarriageMenu(id: string) {
+  addCarriageMenu.value?.hidePopover()
+  addInstance(id)
 }
 function addInstance(carriageId: string) {
   const current = train.value
@@ -681,7 +714,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
               <button :disabled="!carriage" @click="editorMode='model';tab='placement'">{{ t('placement') }}</button>
             </div>
             <div class="consist-items">
-              <button class="slot-select legacy-slot" v-for="slot in legacySlots" :key="slot.index" :aria-pressed="activeLegacySlot?.index===slot.index" @click="selectLegacySlot(slot.index)">
+              <button class="slot-select legacy-slot" v-for="slot in legacySlots" :key="slot.index" :aria-pressed="(!isWholeTrain || carriageFocused) && activeLegacySlot?.index===slot.index" @click="toggleConsistSelection(slot.index)">
                 <span>{{ slot.index + 1 }}</span>{{ slot.carriages.map(car=>car.name).join(', ') || t('emptyCarSlot') }}
               </button>
             </div>
@@ -689,15 +722,15 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
           </template>
           <template v-else>
             <TransitionGroup name="consist-order" tag="div" class="consist-items">
-              <div v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" class="slot-row" :class="{selected:selectedInstance===index}" draggable="true"
+              <div v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" class="slot-row" :class="{selected:(!isWholeTrain || carriageFocused) && selectedInstance===index}" draggable="true"
                 @dragstart="dragIndex=index" @dragend="dragIndex=undefined" @dragover.prevent @drop.prevent="dropInstance(index)">
-                <button class="slot-select" :aria-pressed="selectedInstance===index" @click="selectConsistInstance(index)">
+                <button class="slot-select" :aria-pressed="(!isWholeTrain || carriageFocused) && selectedInstance===index" @click="toggleConsistSelection(index)">
                   <span class="slot-number">{{ String(index+1).padStart(2,'0') }}</span>
                   <img :class="{reversed:instance.reversed}" :src="thumbnails[instance.carriageId] || '/images/train-placeholder.svg'" alt="" />
                   <span class="slot-name">{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}</span>
 
                 </button>
-                <label v-if="selectedInstance===index" class="slot-menu">
+                <label v-if="(!isWholeTrain || carriageFocused) && selectedInstance===index" class="slot-menu">
                   <span aria-hidden="true">···</span>
                   <select :aria-label="t('carriageActions')" value="" @change="runSlotAction(index,$event.target as HTMLSelectElement)">
                     <option value="" disabled>{{ t('carriageActions') }}</option>
@@ -708,14 +741,17 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
                   </select>
                 </label>
               </div>
-            <label key="add" class="add-slot">
-              <Plus :size="14" />{{ t('addCarriageToConsist') }}
-              <select :aria-label="t('carriageToAdd')" value="" @change="addInstance(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value=''">
-                <option value="" disabled>{{ t('carriageToAdd') }}</option>
-                <option v-for="car in train.carriages" :key="car.id" :value="car.id">{{ car.name }}</option>
-              </select>
-            </label>
+              <button key="add" class="add-slot" @click="toggleAddCarriageMenu">
+                <Plus :size="14" />{{ t('addCarriageToConsist') }}
+              </button>
             </TransitionGroup>
+            <div ref="addCarriageMenu" popover class="add-carriage-menu" :aria-label="t('carriageToAdd')">
+              <button v-for="(car,index) in train.carriages" :key="car.id" :autofocus="index===0" @click="addFromCarriageMenu(car.id)">
+                <img :src="thumbnails[car.id] || '/images/train-placeholder.svg'" alt="" />
+                <span>{{ car.name }}</span>
+                <Plus :size="13" />
+              </button>
+            </div>
           </template>
         </section>
         <template v-else>
@@ -822,8 +858,14 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .slot-number,.legacy-slot span{font-variant-numeric:tabular-nums;color:var(--e-quiet)}.slot-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .slot-menu,.add-slot{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:5px;color:var(--e-muted);cursor:pointer}
 .slot-menu{position:absolute;right:3px;top:2px;width:23px;background:var(--e-surface);border-radius:3px}
-.add-slot{flex:none;height:40px;border:1px dashed var(--e-border)}
-.slot-menu select,.add-slot select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}.slot-menu:focus-within,.add-slot:focus-within{outline:1px solid var(--e-muted)}
+.consist-panel .add-slot{flex:none;height:40px;border:1px dashed var(--e-border)}
+.slot-menu select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}.slot-menu:focus-within,.add-slot:focus-within{outline:1px solid var(--e-muted)}
+.add-carriage-menu{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(232px,calc(100vw - 16px));max-height:min(280px,70vh);overflow:auto;padding:4px;border:1px solid var(--e-border);border-radius:8px;background:var(--e-raised);color:var(--e-text);box-shadow:0 8px 28px #0008}
+.add-carriage-menu button{width:100%;min-height:34px;padding:4px 7px;gap:8px;border-radius:4px;text-align:left;color:var(--e-text)}
+.add-carriage-menu button:focus-visible{background:var(--e-hover);outline-offset:-1px}
+.add-carriage-menu img{width:34px;height:22px;object-fit:contain}
+.add-carriage-menu span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.add-carriage-menu svg{flex:none;color:var(--e-muted)}
 .legacy-settings{padding:8px 12px;border-bottom:1px solid var(--e-border)}.legacy-settings label{display:flex;align-items:center;gap:6px;color:var(--e-muted)}
 .legacy-settings input{width:105px;padding:4px 6px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-bg);color:var(--e-text);font:inherit}.legacy-settings input[type=number]{width:48px}
 .consist-note,.consist-items small{margin:7px 12px;color:var(--e-quiet);font-size:11px;line-height:1.5}
