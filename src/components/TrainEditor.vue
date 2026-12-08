@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Box, BoxSelect, ChevronRight, Copy, Eye, EyeOff, FileBox, Grid3X3, Maximize, Plus, Search, Trash2, Upload, Undo2, Redo2, TrainTrack } from '@lucide/vue'
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, BoxSelect, ChevronRight, Copy, Eye, EyeOff, FileBox, Grid3X3, Maximize, Plus, RotateCcw, Search, Trash2, Upload, Undo2, Redo2, TrainTrack } from '@lucide/vue'
 import { toPreviewLayer } from '../lib/preview-layer'
 import EditorWorkspace from './EditorWorkspace.vue'
 import LoadingProgress from './LoadingProgress.vue'
@@ -490,6 +490,7 @@ function onViewportReady() {
   fitPreview()
 }
 async function changeViewMode(mode: typeof viewMode.value) {
+  if (mode === 'consist') treeTab.value = 'consist'
   if (mode === viewMode.value) return
   if (mode === 'consist' && !legacyPreview.value) restoreConsistSelection()
   viewMode.value = mode
@@ -580,8 +581,8 @@ function onViewportSelect(selection: { partId: string; layerId: string; carriage
   selectPart(selection.partId, selection.layerId, selection.carriageId, selection.instanceKey)
 }
 const addCarriageMenu = ref<HTMLElement>()
-function toggleAddCarriageMenu(event: MouseEvent) {
-  const menu = addCarriageMenu.value
+const slotActionsMenu = ref<HTMLElement>()
+function toggleConsistMenu(event: MouseEvent, menu: HTMLElement | undefined) {
   if (!menu || !(event.currentTarget instanceof HTMLElement)) return
   if (menu.matches(':popover-open')) {
     menu.hidePopover()
@@ -623,9 +624,9 @@ function removeInstance() {
     selectConsistInstance(selectedInstance.value)
   })
 }
-function runSlotAction(index: number, select: HTMLSelectElement) {
-  const action = select.value
-  select.value = ''
+function runSlotAction(action: 'reverse' | 'remove' | 'previous' | 'next') {
+  const index = selectedInstance.value
+  slotActionsMenu.value?.hidePopover()
   if (action === 'reverse') reverseInstance()
   if (action === 'remove') removeInstance()
   if (action === 'previous') moveInstance(index,index-1)
@@ -730,27 +731,28 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
                   <span class="slot-name">{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}</span>
 
                 </button>
-                <label v-if="(!isWholeTrain || carriageFocused) && selectedInstance===index" class="slot-menu">
+                <button v-if="(!isWholeTrain || carriageFocused) && selectedInstance===index" class="slot-menu"
+                  :aria-label="t('carriageActions')" @click="toggleConsistMenu($event,slotActionsMenu)">
                   <span aria-hidden="true">···</span>
-                  <select :aria-label="t('carriageActions')" value="" @change="runSlotAction(index,$event.target as HTMLSelectElement)">
-                    <option value="" disabled>{{ t('carriageActions') }}</option>
-                    <option value="reverse">{{ t('reverseCarriage') }}</option>
-                    <option v-if="index>0" value="previous">{{ t('moveEarlier') }}</option>
-                    <option v-if="index+1<train.previewConsist.length" value="next">{{ t('moveLater') }}</option>
-                    <option value="remove">{{ t('removeFromConsist') }}</option>
-                  </select>
-                </label>
+                </button>
               </div>
-              <button key="add" class="add-slot" @click="toggleAddCarriageMenu">
+              <button key="add" class="add-slot" @click="toggleConsistMenu($event,addCarriageMenu)">
                 <Plus :size="14" />{{ t('addCarriageToConsist') }}
               </button>
             </TransitionGroup>
-            <div ref="addCarriageMenu" popover class="add-carriage-menu" :aria-label="t('carriageToAdd')">
+            <div ref="addCarriageMenu" popover class="consist-menu add-carriage-menu" :aria-label="t('carriageToAdd')">
               <button v-for="(car,index) in train.carriages" :key="car.id" :autofocus="index===0" @click="addFromCarriageMenu(car.id)">
                 <img :src="thumbnails[car.id] || '/images/train-placeholder.svg'" alt="" />
                 <span>{{ car.name }}</span>
                 <Plus :size="13" />
               </button>
+            </div>
+            <div v-if="(!isWholeTrain || carriageFocused) && train.previewConsist[selectedInstance]" :key="selectedInstance"
+              ref="slotActionsMenu" popover class="consist-menu slot-actions-menu" :aria-label="t('carriageActions')">
+              <button autofocus @click="runSlotAction('reverse')"><RotateCcw :size="14" />{{ t('reverseCarriage') }}</button>
+              <button v-if="selectedInstance>0" @click="runSlotAction('previous')"><ArrowLeft :size="14" />{{ t('moveEarlier') }}</button>
+              <button v-if="selectedInstance+1<train.previewConsist.length" @click="runSlotAction('next')"><ArrowRight :size="14" />{{ t('moveLater') }}</button>
+              <button class="remove-slot-action" @click="runSlotAction('remove')"><Trash2 :size="14" />{{ t('removeFromConsist') }}</button>
             </div>
           </template>
         </section>
@@ -857,15 +859,17 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .slot-select img{grid-row:1;grid-column:1/-1;width:100%;height:48px;object-fit:contain}.slot-select img.reversed{transform:scaleX(-1)}
 .slot-number,.legacy-slot span{font-variant-numeric:tabular-nums;color:var(--e-quiet)}.slot-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .slot-menu,.add-slot{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:5px;color:var(--e-muted);cursor:pointer}
-.slot-menu{position:absolute;right:3px;top:2px;width:23px;background:var(--e-surface);border-radius:3px}
+.consist-panel .slot-menu{position:absolute;right:3px;top:2px;width:23px;min-height:19px;padding:0;background:var(--e-surface);border-radius:3px}
 .consist-panel .add-slot{flex:none;height:40px;border:1px dashed var(--e-border)}
-.slot-menu select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}.slot-menu:focus-within,.add-slot:focus-within{outline:1px solid var(--e-muted)}
-.add-carriage-menu{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(232px,calc(100vw - 16px));max-height:min(280px,70vh);overflow:auto;padding:4px;border:1px solid var(--e-border);border-radius:8px;background:var(--e-raised);color:var(--e-text);box-shadow:0 8px 28px #0008}
-.add-carriage-menu button{width:100%;min-height:34px;padding:4px 7px;gap:8px;border-radius:4px;text-align:left;color:var(--e-text)}
-.add-carriage-menu button:focus-visible{background:var(--e-hover);outline-offset:-1px}
+.consist-menu{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(232px,calc(100vw - 16px));max-height:min(280px,70vh);overflow:auto;padding:4px;border:1px solid var(--e-border);border-radius:8px;background:var(--e-raised);color:var(--e-text);box-shadow:0 8px 28px #0008}
+.consist-menu button{width:100%;min-height:34px;padding:4px 7px;gap:8px;border-radius:4px;text-align:left;color:var(--e-text)}
+.consist-menu button:focus-visible{background:var(--e-hover);outline-offset:-1px}
+.slot-actions-menu{width:max-content;min-width:min(172px,calc(100vw - 16px));max-width:calc(100vw - 16px)}
+.slot-actions-menu button{min-height:30px}
+.slot-actions-menu .remove-slot-action{margin-top:4px;border-top:1px solid var(--e-border);border-top-left-radius:0;border-top-right-radius:0}
 .add-carriage-menu img{width:34px;height:22px;object-fit:contain}
 .add-carriage-menu span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.add-carriage-menu svg{flex:none;color:var(--e-muted)}
+.consist-menu svg{flex:none;color:var(--e-muted)}
 .legacy-settings{padding:8px 12px;border-bottom:1px solid var(--e-border)}.legacy-settings label{display:flex;align-items:center;gap:6px;color:var(--e-muted)}
 .legacy-settings input{width:105px;padding:4px 6px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-bg);color:var(--e-text);font:inherit}.legacy-settings input[type=number]{width:48px}
 .consist-note,.consist-items small{margin:7px 12px;color:var(--e-quiet);font-size:11px;line-height:1.5}
