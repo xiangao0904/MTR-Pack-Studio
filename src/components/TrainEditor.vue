@@ -28,6 +28,7 @@ import { chooseModelImport, chooseTextureImport, useAssetChoices } from '../lib/
 import { setMaterialTexture } from '../lib/model-material'
 import { arrangeConsist, arrangeLegacyConsist, matchesPlacement } from '../lib/train-preview'
 import { carriageThumbnailSignature } from '../lib/thumbnail-signature'
+import { moveConsistItem, nearestConsistSlot } from '../lib/consist-order'
 import { isBuiltInRailId } from '../lib/rail-preview-options'
 
 const props = defineProps<{ projectPath: string; entry: ContentEntry }>()
@@ -133,6 +134,12 @@ const selectedInstance = ref(0)
 const isWholeTrain = computed(() => viewMode.value === 'consist')
 const dragIndex = ref<number>()
 const dropIndex = ref<number>()
+const reordering = ref(false)
+type ConsistDrag = { pointerId: number; from: number; startX: number; startY: number; x: number; y: number; active: boolean }
+let consistDrag: ConsistDrag | undefined
+let autoScrollFrame = 0
+let suppressClick = false
+let suppressClickAt = 0
 const consistKeys = new WeakMap<object, number>()
 let nextConsistKey = 0
 function consistKey(instance: object) { let key = consistKeys.get(instance); if (!key) { key = ++nextConsistKey; consistKeys.set(instance, key) } return key }
@@ -366,7 +373,7 @@ async function loadResources() {
 async function loadAssets(){await loadResources()}
 watch(selectedCarriageId,clearSelection,{flush:'sync'})
 onMounted(()=>{void load();window.addEventListener('keydown',editorShortcut)})
-onBeforeUnmount(()=>{alive=false;window.removeEventListener('keydown',editorShortcut);Object.values(thumbnails.value).forEach(url=>URL.revokeObjectURL(url))})
+onBeforeUnmount(()=>{finishConsistDrag();alive=false;window.removeEventListener('keydown',editorShortcut);Object.values(thumbnails.value).forEach(url=>URL.revokeObjectURL(url))})
 async function immediate(action:()=>void){session.record();action();await flush()}
 function perform(action:()=>void){if(importing.value)return;void immediate(action).catch(()=>{})}
 async function back(){try{await flush();for(const id of replacedAssetCandidates)await pruneReplacedModel(id);emit('back')}catch{/* keep the editor open */}}
@@ -791,8 +798,7 @@ function moveInstance(from: number, to: number) {
   const instances = train.value?.previewConsist
   if (!instances?.[from] || to < 0 || to >= instances.length || from === to) return
   perform(() => {
-    const [item] = instances.splice(from, 1)
-    instances.splice(to, 0, item!)
+    moveConsistItem(instances, from, to)
     selectConsistInstance(to)
   })
 }
@@ -814,25 +820,106 @@ function runSlotAction(action: 'reverse' | 'remove' | 'previous' | 'next') {
   if (action === 'next') moveInstance(index,index+1)
 }
 function reverseInstance(){perform(()=>{const item=train.value?.previewConsist[selectedInstance.value];if(item)item.reversed=!item.reversed})}
-function startConsistDrag(event: DragEvent, index: number) {
-  dragIndex.value = index
-  if (!event.dataTransfer) return
-  event.dataTransfer.effectAllowed = 'move'
-  event.dataTransfer.setData('text/plain', String(index))
+function consistPanel() {
+  return editorRoot.value?.querySelector<HTMLElement>('.consist-panel')
 }
-function clearConsistDrag() {
+function consistScrollBounds(panel: HTMLElement) {
+  const rect = panel.getBoundingClientRect()
+  const headerBottom = panel.querySelector('.profile-bar')?.getBoundingClientRect().bottom ?? rect.top
+  return { top: Math.max(rect.top, headerBottom), bottom: rect.bottom }
+}
+function consistSlotCenters(panel: HTMLElement) {
+  return Array.from(panel.querySelectorAll<HTMLElement>('.consist-items .slot-row'), row => {
+    const rect = row.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  })
+}
+function updateConsistDropTarget(panel = consistPanel()) {
+  if (!consistDrag) return
+  const bounds = panel && consistScrollBounds(panel)
+  if (!panel || !bounds || consistDrag.y < bounds.top - 24 || consistDrag.y > bounds.bottom + 24) {
+    dropIndex.value = undefined
+    return
+  }
+  const pointerY = Math.min(bounds.bottom, Math.max(bounds.top, consistDrag.y))
+  const index = nearestConsistSlot(consistSlotCenters(panel), consistDrag.x, pointerY)
+  dropIndex.value = index < 0 ? undefined : index
+}
+function autoScrollConsist() {
+  if (!consistDrag?.active) { autoScrollFrame = 0; return }
+  const panel = consistPanel()
+  if (!panel) { autoScrollFrame = 0; return }
+  const { top, bottom } = consistScrollBounds(panel)
+  if (consistDrag.y < top - 24 || consistDrag.y > bottom + 24) {
+    autoScrollFrame = requestAnimationFrame(autoScrollConsist)
+    return
+  }
+  const edge = Math.min(48, (bottom - top) / 2)
+  let delta = 0
+  if (consistDrag.y < top + edge) delta = -Math.min(18, (top + edge - consistDrag.y) / 3)
+  else if (consistDrag.y > bottom - edge) delta = Math.min(18, (consistDrag.y - (bottom - edge)) / 3)
+  if (delta) {
+    panel.scrollTop += delta
+    updateConsistDropTarget(panel)
+  }
+  autoScrollFrame = requestAnimationFrame(autoScrollConsist)
+}
+function beginConsistDrag(event: PointerEvent, index: number) {
+  suppressClick = false
+  if (consistDrag) finishConsistDrag()
+  if (event.button !== 0 || !event.isPrimary || importing.value || loading.value) return
+  if ((event.target as Element | null)?.closest('.slot-menu')) return
+  consistDrag = { pointerId: event.pointerId, from: index, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false }
+  window.addEventListener('pointermove', moveConsistDrag)
+  window.addEventListener('pointerup', endConsistDrag)
+  window.addEventListener('pointercancel', finishConsistDrag)
+  window.addEventListener('keydown', cancelConsistDragKey)
+}
+function moveConsistDrag(event: PointerEvent) {
+  if (!consistDrag || event.pointerId !== consistDrag.pointerId) return
+  consistDrag.x = event.clientX
+  consistDrag.y = event.clientY
+  if (!consistDrag.active) {
+    if (Math.hypot(event.clientX - consistDrag.startX, event.clientY - consistDrag.startY) < 6) return
+    consistDrag.active = true
+    reordering.value = true
+    dragIndex.value = consistDrag.from
+    autoScrollFrame = requestAnimationFrame(autoScrollConsist)
+  }
+  event.preventDefault()
+  updateConsistDropTarget()
+}
+function endConsistDrag(event: PointerEvent) {
+  if (!consistDrag || event.pointerId !== consistDrag.pointerId) return
+  const { from, active } = consistDrag
+  const to = dropIndex.value
+  finishConsistDrag()
+  if (active && to !== undefined && to !== from) {
+    suppressClick = true
+    suppressClickAt = Date.now()
+    moveInstance(from, to)
+  }
+}
+function cancelConsistDragKey(event: KeyboardEvent) { if (event.key === 'Escape') finishConsistDrag() }
+function finishConsistDrag() {
+  window.removeEventListener('pointermove', moveConsistDrag)
+  window.removeEventListener('pointerup', endConsistDrag)
+  window.removeEventListener('pointercancel', finishConsistDrag)
+  window.removeEventListener('keydown', cancelConsistDragKey)
+  cancelAnimationFrame(autoScrollFrame)
+  autoScrollFrame = 0
+  consistDrag = undefined
   dragIndex.value = undefined
   dropIndex.value = undefined
+  reordering.value = false
 }
-function dragOverInstance(event: DragEvent, index: number) {
-  if (dragIndex.value === undefined) return
+function swallowConsistClick(event: MouseEvent) {
+  if (!suppressClick) return
+  const recent = Date.now() - suppressClickAt < 400
+  suppressClick = false
+  if (!recent) return
   event.preventDefault()
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  dropIndex.value = index
-}
-function dropInstance(index: number) {
-  if (dragIndex.value !== undefined) moveInstance(dragIndex.value, index)
-  clearConsistDrag()
+  event.stopPropagation()
 }
 
 function onThumbnail(id: string, signature: string, bytes: Uint8Array) {
@@ -862,7 +949,7 @@ function onThumbnail(id: string, signature: string, bytes: Uint8Array) {
 function message(cause:unknown){return cause instanceof Error?cause.message:String(cause)}
 </script>
 <template>
-  <fieldset v-if="train" ref="editorRoot" class="train-editor" :disabled="importing || loading">
+  <fieldset v-if="train" ref="editorRoot" :class="['train-editor',{'consist-reordering':reordering}]" :disabled="importing || loading">
     <EditorWorkspace ref="workspace" layout="vehicle" :style="{'--scene-panel-height': `${scenePanelHeight}px`}">
       <template #toolbar>
         <header class="editor-toolbar">
@@ -912,7 +999,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
           <button :class="{active:treeTab==='model'}" :aria-pressed="treeTab==='model'" @click="treeTab='model'">{{ t('modelTree') }}</button>
           <button :class="{active:treeTab==='materials'}" :aria-pressed="treeTab==='materials'" @click="treeTab='materials'">{{ t('materials') }}</button>
         </div>
-        <section v-if="treeTab==='consist'" class="consist-panel" :aria-label="t('consist')">
+        <section v-if="treeTab==='consist'" class="consist-panel" :aria-label="t('consist')" @click.capture="swallowConsistClick">
           <div class="consist-heading profile-bar" role="group" :aria-label="t('consistProfile')">
             <select class="profile-select" :aria-label="t('consistProfile')" :value="consistProfile" @change="changeConsistProfile(($event.target as HTMLSelectElement).value as typeof consistProfile)">
               <option value="recommended">{{ t('recommendedConsist') }}</option>
@@ -934,9 +1021,8 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
           </template>
           <template v-else>
             <TransitionGroup name="consist-order" tag="div" class="consist-items">
-              <div v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" class="slot-row" :class="{selected:(!isWholeTrain || carriageFocused) && selectedInstance===index, 'drop-target':dropIndex===index && dragIndex!==index}" draggable="true"
-                @contextmenu.prevent="openSlotContextMenu($event,index)"
-                @dragstart="startConsistDrag($event,index)" @dragend="clearConsistDrag" @dragover="dragOverInstance($event,index)" @drop.prevent="dropInstance(index)">
+              <div v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" class="slot-row" :class="{selected:(!isWholeTrain || carriageFocused) && selectedInstance===index, 'drop-target':dropIndex===index && dragIndex!==undefined && dragIndex!==index, 'drop-after':dropIndex===index && dragIndex!==undefined && index>dragIndex, 'drag-source':dragIndex===index}"
+                @contextmenu.prevent="openSlotContextMenu($event,index)" @pointerdown="beginConsistDrag($event,index)">
                 <button class="slot-select" :aria-pressed="(!isWholeTrain || carriageFocused) && selectedInstance===index" @click="toggleConsistSelection(index)">
                   <span class="slot-number">{{ String(index+1).padStart(2,'0') }}</span>
                   <img draggable="false" :class="{reversed:instance.reversed}" :src="thumbnails[instance.carriageId] || '/images/train-placeholder.svg'" alt="" />
@@ -1069,8 +1155,12 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .carriage-source-picker .asset-picker-items img{width:58px;height:34px;flex:none;object-fit:contain;border-radius:3px;background:var(--e-bg,#191a1d)}
 .carriage-source-picker .asset-picker-items strong,.carriage-source-picker .asset-picker-items small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .carriage-source-picker .asset-picker-items span{min-width:0}
-.slot-row.drop-target{box-shadow:inset 0 0 0 1px var(--e-text)}
-.slot-row[draggable=true] .slot-select{cursor:grab}
+.slot-row.drop-target,.slot-row.selected.drop-target{box-shadow:inset 0 0 0 1px var(--e-text)}
+.slot-row.drop-target::after{content:"";position:absolute;left:-8px;top:3px;bottom:3px;width:2px;border-radius:2px;background:var(--e-text)}
+.slot-row.drop-target.drop-after::after{left:auto;right:-8px}
+.slot-row.drag-source{opacity:.4}
+.consist-items .slot-select{cursor:grab}
+.consist-reordering .slot-select{cursor:grabbing}
 .carriage-sources button{display:flex;align-items:center;gap:4px;padding:4px 5px;border:0;border-radius:4px;background:transparent;color:var(--e-muted);font:inherit}.carriage-sources button:hover{background:var(--e-hover);color:var(--e-text)}
 .carriage-cards{display:flex;flex-direction:column;gap:4px;flex:1;min-height:0;overflow:auto}
 .carriage-order-move,.consist-order-move{transition:transform 200ms var(--motion-ease,ease)}
@@ -1104,6 +1194,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .profile-select{border:0;border-radius:4px;padding:4px;background:var(--e-surface);color:var(--e-text);font:inherit;cursor:pointer}
 .consist-items{display:flex;flex-wrap:wrap;align-items:center;padding:14px 12px;gap:14px}
 .slot-row,.legacy-slot{position:relative;flex:0 0 auto;border-radius:5px;background:var(--e-bg)}
+.slot-row{user-select:none;-webkit-user-select:none;touch-action:pan-y}
 .slot-row+.slot-row::before,.legacy-slot+.legacy-slot::before{content:"";position:absolute;width:14px;height:1px;left:-14px;top:40%;background:var(--e-muted)}
 .slot-row.selected,.legacy-slot[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--e-muted);background:var(--e-selected)}
 .consist-panel .slot-select{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:3px 7px;text-align:left;padding:6px 9px;width:128px;border-radius:5px;color:var(--e-text)}
