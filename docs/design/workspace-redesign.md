@@ -15,7 +15,7 @@ Reference: [Linear's UI redesign](https://linear.app/now/how-we-redesigned-the-l
 
 ## Generated concept
 
-`workspace-silver-concept.png` was generated before implementation using the built-in image generation tool. It is a design reference, not a runtime UI texture. Model appearance in the running application comes from the imported assets.
+The workspace concept was generated before implementation using the built-in image generation tool. Model appearance in the running application comes from the imported assets.
 
 ### Generation prompt
 

@@ -2,8 +2,8 @@
 
 `tauri.windows.conf.json` bundles `icons/mtrpack.ico` at `icons/mtrpack.ico`
 inside the installation directory. The application keeps its own `icons/icon.ico`.
-The project icon source is `public/images/mtrpack-file.svg`; the packaging copy
-matches `docs/design/file-icon/mtrpack.ico`. Update both ICO copies when redesigning it.
+The project icon source is `public/images/mtrpack-file.svg`. Regenerate
+`icons/mtrpack.ico` when redesigning the project file icon.
 
 - NSIS: the post-install hook replaces the default icon on Tauri's existing
   `MTR Pack Studio Project` association, using the same installation scope.
