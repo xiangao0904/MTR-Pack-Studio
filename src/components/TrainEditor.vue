@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, BoxSelect, ChevronRight, Copy, Eye, EyeOff, FileBox, Grid3X3, Maximize, Plus, RotateCcw, Search, Trash2, Upload, Undo2, Redo2, TrainTrack } from '@lucide/vue'
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, BoxSelect, ChevronDown, ChevronRight, Copy, Eye, EyeOff, FileBox, Grid3X3, Link2, Maximize, Plus, RotateCcw, Search, Trash2, Upload, Undo2, Redo2, TrainTrack } from '@lucide/vue'
 import { toPreviewLayer } from '../lib/preview-layer'
 import EditorWorkspace from './EditorWorkspace.vue'
 import LoadingProgress from './LoadingProgress.vue'
@@ -368,9 +368,29 @@ function duplicateCarriage() {
 }
 
 const carriagePicker = ref<{ mode: 'copy' | 'reference'; choices?: { train: TrainDefinition; carriage: CarriageDefinition }[] }>()
+const carriageSourcesMenu = ref<HTMLElement>()
+const carriageSourceSearch = ref<HTMLInputElement>()
+const carriageSourceQuery = ref('')
+const carriageSourceThumbnails = ref<Record<string, string>>({})
+const filteredCarriageSources = computed(() => {
+  const terms = carriageSourceQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  return carriagePicker.value?.choices?.filter(({ train, carriage }) => {
+    const searchable = `${train.name} ${carriage.name} ${carriage.exportId}`.toLowerCase()
+    return terms.every(term => searchable.includes(term))
+  }) ?? []
+})
+function clearCarriageSourceThumbnails() {
+  Object.values(carriageSourceThumbnails.value).forEach(url => URL.revokeObjectURL(url))
+  carriageSourceThumbnails.value = {}
+}
+watch(carriagePicker, clearCarriageSourceThumbnails, { flush: 'sync' })
+onBeforeUnmount(clearCarriageSourceThumbnails)
 async function openCarriagePicker(mode: 'copy' | 'reference') {
+  carriageSourcesMenu.value?.hidePopover()
+  carriageSourceQuery.value = ''
   carriagePicker.value = { mode }
   const request = carriagePicker.value
+  void nextTick(() => carriageSourceSearch.value?.focus())
   try {
     const project = await getProject(props.projectPath)
     const entries = project.content.filter(entry => entry.kind === 'train' && entry.id !== props.entry.id)
@@ -380,6 +400,13 @@ async function openCarriagePicker(mode: 'copy' | 'reference') {
     request.choices = trains.flatMap(train => train.carriages
       .filter(car => mode === 'copy' || !used.has(car.sharedId ?? car.id))
       .map(carriage => ({ train, carriage })))
+    const hashes = new Set(request.choices.flatMap(({ carriage }) => carriage.thumbnailHash ? [carriage.thumbnailHash] : []))
+    for (const hash of hashes) {
+      void getImageAsset(hash).then(bytes => {
+        if (!alive || request !== carriagePicker.value) return
+        carriageSourceThumbnails.value[hash] = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+      }).catch(() => { /* Keep the placeholder when the thumbnail is unavailable. */ })
+    }
   } catch (cause) {
     if (request !== carriagePicker.value) return
     carriagePicker.value = undefined
@@ -789,10 +816,16 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
       <template #sidebar>
         <div class="train-identity"><div class="train-thumbnail"><img :src="thumbnails[selectedCarriageId] || '/images/train-placeholder.svg'" alt="" /></div><div><strong>{{ train.name }}</strong><span>{{ train.exportId }}</span></div></div>
         <label class="carriage-search"><Search :size="15" /><input v-model="carriageQuery" :placeholder="t('searchCarriages')" /></label>
-        <div class="panel-heading"><strong>{{ t('carriages') }}</strong><button @click="addCarriage"><Plus :size="15" />{{ t('add') }}</button></div>
-        <div class="carriage-sources">
-          <button @click="openCarriagePicker('copy')">{{ t('copyCarriageFrom') }}</button>
-          <button @click="openCarriagePicker('reference')">{{ t('referenceCarriage') }}</button>
+        <div class="panel-heading">
+          <strong>{{ t('carriages') }}</strong>
+          <div class="carriage-sources">
+            <button @click="addCarriage"><Plus :size="15" />{{ t('add') }}</button>
+            <button :aria-label="t('carriageSourceActions')" :title="t('carriageSourceActions')" @click="toggleConsistMenu($event,carriageSourcesMenu)"><ChevronDown :size="13" /></button>
+          </div>
+          <div ref="carriageSourcesMenu" popover class="consist-menu carriage-sources-menu" :aria-label="t('carriageSourceActions')">
+            <button autofocus @click="openCarriagePicker('copy')"><Copy :size="14" />{{ t('copyCarriageFrom') }}</button>
+            <button @click="openCarriagePicker('reference')"><Link2 :size="14" />{{ t('referenceCarriage') }}</button>
+          </div>
         </div>
         <TransitionGroup name="carriage-order" tag="div" class="carriage-cards">
           <button v-for="item in filteredCarriages" :key="item.id" :class="['carriage-card',{active:item.id===selectedCarriageId}]" @click="selectLibraryCarriage(item.id)">
@@ -916,13 +949,20 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
       :aria-label="t(carriagePicker.mode==='copy' ? 'copyCarriageFrom' : 'referenceCarriage')">
       <header>
         <h2>{{ t(carriagePicker.mode==='copy' ? 'copyCarriageFrom' : 'referenceCarriage') }}</h2>
-        <button autofocus @click="carriagePicker=undefined">{{ t('cancel') }}</button>
+        <button @click="carriagePicker=undefined">{{ t('cancel') }}</button>
       </header>
+      <label class="carriage-source-search">
+        <Search :size="15" />
+        <input ref="carriageSourceSearch" v-model="carriageSourceQuery" type="search"
+          :aria-label="t('searchCarriageSources')" :placeholder="t('searchCarriageSources')" />
+      </label>
       <div class="asset-picker-items">
         <LoadingProgress v-if="!carriagePicker.choices" :label="t('loading')" />
         <p v-else-if="!carriagePicker.choices.length">{{ t('noCarriageSources') }}</p>
-        <button v-for="choice in carriagePicker.choices" :key="`${choice.train.id}:${choice.carriage.id}`" @click="pickCarriage(choice.carriage)">
-          <TrainTrack :size="16" /><span><strong>{{ choice.carriage.name }}</strong><small>{{ choice.train.name }}</small></span>
+        <p v-else-if="!filteredCarriageSources.length">{{ t('noCarriageSourceMatches') }}</p>
+        <button v-for="choice in filteredCarriageSources" :key="`${choice.train.id}:${choice.carriage.id}`" @click="pickCarriage(choice.carriage)">
+          <img :src="carriageSourceThumbnails[choice.carriage.thumbnailHash ?? ''] || '/images/train-placeholder.svg'" alt="" />
+          <span><strong>{{ choice.carriage.name }}</strong><small>{{ choice.train.name }}</small></span>
         </button>
       </div>
     </section>
@@ -952,10 +992,21 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .carriage-search,.tree-search{height:30px;flex:none;display:flex;align-items:center;gap:7px;padding:0 8px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-bg);color:var(--e-quiet)}
 .carriage-search input,.tree-search input{width:100%;min-width:0;padding:0;border:0;outline:0;background:transparent;color:var(--e-text);font-size:12px}.carriage-search input::placeholder,.tree-search input::placeholder{color:var(--e-quiet)}
 .panel-heading{height:42px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 3px}.panel-heading strong{font-size:12px;font-weight:600;color:var(--e-muted)}
-.carriage-sources{display:flex;gap:4px;padding:0 3px 7px}
-.carriage-sources button{border:0;border-radius:4px;padding:4px 6px;color:var(--e-muted);background:transparent;font:inherit;white-space:nowrap}
-.carriage-sources button:hover{color:var(--e-text);background:var(--e-hover)}
-.carriage-source-picker{background:var(--e-surface,#202124);border-color:var(--e-border,#36373b)}
+.carriage-sources{display:flex;align-items:center;gap:1px}
+.carriage-sources button+button{border-left:1px solid var(--e-border);border-radius:0 4px 4px 0}
+.panel-heading .carriage-sources-menu{width:min(144px,calc(100vw - 16px))}
+.carriage-sources-menu button{min-height:28px}
+.carriage-source-picker{box-sizing:border-box;padding:12px;background:var(--e-surface,#202124);border-color:var(--e-border,#36373b);border-radius:8px}
+.carriage-source-picker header{padding:2px 3px 10px}
+.carriage-source-picker h2{font-size:14px;margin:0;font-weight:600}
+.carriage-source-picker .carriage-source-search{gap:8px;border-color:var(--e-border,#36373b);border-radius:5px;background:var(--e-bg,#191a1d);color:var(--e-muted,#a0a3ab);padding:7px 9px}
+.carriage-source-picker .carriage-source-search:focus-within{border-color:var(--e-muted,#a0a3ab)}
+.carriage-source-picker .asset-picker-items{gap:2px;margin-top:7px}
+.carriage-source-picker .asset-picker-items button{gap:10px;padding:5px 7px;border:0;border-radius:5px;background:transparent;color:var(--e-text,#edf1f5)}
+.carriage-source-picker .asset-picker-items button:hover,.carriage-source-picker .asset-picker-items button:focus-visible{background:var(--e-hover,#2e3037)}
+.carriage-source-picker .asset-picker-items img{width:58px;height:34px;flex:none;object-fit:contain;border-radius:3px;background:var(--e-bg,#191a1d)}
+.carriage-source-picker .asset-picker-items strong,.carriage-source-picker .asset-picker-items small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.carriage-source-picker .asset-picker-items span{min-width:0}
 .slot-row.drop-target{box-shadow:inset 0 0 0 1px var(--e-text)}
 .slot-row[draggable=true] .slot-select{cursor:grab}
 .panel-heading button{display:flex;align-items:center;gap:4px;padding:4px 5px;border:0;border-radius:4px;background:transparent;color:var(--e-muted);font-size:10px}.panel-heading button:hover{background:var(--e-hover);color:var(--e-text)}
