@@ -864,7 +864,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .consist-menu{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(232px,calc(100vw - 16px));max-height:min(280px,70vh);overflow:auto;padding:4px;border:1px solid var(--e-border);border-radius:8px;background:var(--e-raised);color:var(--e-text);box-shadow:0 8px 28px #0008}
 .consist-menu button{width:100%;min-height:34px;padding:4px 7px;gap:8px;border-radius:4px;text-align:left;color:var(--e-text)}
 .consist-menu button:focus-visible{background:var(--e-hover);outline-offset:-1px}
-.slot-actions-menu{width:max-content;min-width:min(172px,calc(100vw - 16px));max-width:calc(100vw - 16px)}
+.slot-actions-menu{width:min(176px,calc(100vw - 16px))}
 .slot-actions-menu button{min-height:30px}
 .slot-actions-menu .remove-slot-action{margin-top:4px;border-top:1px solid var(--e-border);border-top-left-radius:0;border-top-right-radius:0}
 .add-carriage-menu img{width:34px;height:22px;object-fit:contain}
