@@ -365,6 +365,9 @@ pub fn validate(
                             errors.push(("models.renderStage.nteRequiresObj".into(), NTE_EXTERIOR_TRANSLUCENCY_REQUIRES_OBJ.into()));
                         }
                         for (id, door) in &layer.door_animations {
+                            if options.target == "mtr3_nte" && !door.mtr3_enabled {
+                                continue;
+                            }
                             if let Err(error) = door.validate() {
                                 errors.push(("models.doorAnimations".into(), error));
                                 continue;
@@ -626,7 +629,7 @@ fn build_mtr3_bbmodel(container:&mut Container,train:&TrainDefinition,namespace:
                 crate::bbmodel::shift_model(&mut model,z,height,&identity)?;
                 for part in &document.parts {
                     let(white,black)=if let Some(rule)=layer.part_rules.get(&part.id){rule.expressions()?}else{(white.clone(),black.clone())};
-                    let door = layer.door_animations.get(&part.id);
+                    let door = layer.door_animations.get(&part.id).filter(|door| door.mtr3_enabled);
                     if let Some(door) = door { door_max = door_max.max(door.mtr3_travel()); }
                     property_parts.push(mtr3_part(safe_name(&part.name),&white,&black,layer.render_stage_for(&part.id),door)?);
                 }
@@ -829,7 +832,7 @@ fn build_mtr3(
                             .get(&part.id)
                             .unwrap_or(&carriage.placement)
                             .expressions()?;
-                        let door = layer.door_animations.get(&part.id);
+                        let door = layer.door_animations.get(&part.id).filter(|door| door.mtr3_enabled);
                         if let Some(door) = door { door_max = door_max.max(door.mtr3_travel()); }
                         property_parts.push(mtr3_part(
                             format!("{base}.obj/{}", part.name),
@@ -1840,14 +1843,13 @@ mod tests {
                 preset: DoorPreset::PlugSlow,
                 outward: 0.125,
                 longitudinal: 0.75,
+                mtr3_enabled: true,
             }),
-            ("p2".into(), DoorAnimation {
-                side: DoorSide::Right,
-                preset: DoorPreset::Standard,
-                outward: 0.125,
-                longitudinal: -1.25,
-            }),
+            ("p2".into(), serde_json::from_value::<DoorAnimation>(json!({
+                "side": "right", "preset": "standard", "outward": 0.125, "longitudinal": -1.25,
+            })).unwrap()),
         ]);
+        assert!(!doors["p2"].mtr3_enabled);
         fixture.train.carriages[0].body_models[0].door_animations = doors.clone();
         fixture.save();
         let Fixture { root, container, train: _ } = fixture;
@@ -1882,19 +1884,56 @@ mod tests {
 
         let path = root.join("animated-nte.zip");
         let report = export(&mut container, &path, &options("mtr3_nte", "obj")).unwrap();
-        assert!(report.warnings.iter().any(|issue| issue.field.as_deref() == Some("models.doorAnimations.mtr3SharedTravel")));
+        let door_warnings: Vec<_> = report.warnings.iter()
+            .filter_map(|issue| issue.field.as_deref())
+            .filter(|field| field.starts_with("models.doorAnimations"))
+            .collect();
+        assert_eq!(door_warnings, ["models.doorAnimations.mtr3BaseAnimation"]);
         let files = unzip(&path);
         let properties = files.iter()
             .find(|(name, _)| name.contains("/models/vehicle/") && name.ends_with(".json"))
             .map(|(_, bytes)| serde_json::from_slice::<Value>(bytes).unwrap())
             .unwrap();
-        assert_eq!(properties["door_max"], 20);
-        let offsets: BTreeSet<_> = properties["parts"].as_array().unwrap().iter()
+        assert_eq!(properties["door_max"], 12);
+        let mut offsets: Vec<_> = properties["parts"].as_array().unwrap().iter()
             .map(|part| part["door_offset"].as_str().unwrap())
             .collect();
-        assert_eq!(offsets, BTreeSet::from(["LEFT_POSITIVE", "RIGHT_NEGATIVE", "none"]));
+        offsets.sort_unstable();
+        assert_eq!(offsets, ["LEFT_POSITIVE", "none", "none", "none"]);
         drop(container);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn native_mtr3_door_animation_requires_opt_in() {
+        use crate::domain::{DoorPreset, DoorSide};
+        let mut fixture = Fixture::new();
+        let asset = bbmodel_fixture(&mut fixture);
+        let id = asset.parts[0].id.clone();
+        let options = ExportOptions { bbmodel_format: "bbmodel".into(), ..options("mtr3_nte", "obj") };
+        for (enabled, travel, offset) in [(false, 0, "none"), (true, 12, "RIGHT_NEGATIVE")] {
+            fixture.train.carriages[0].body_models[0].door_animations.insert(id.clone(), DoorAnimation {
+                side: DoorSide::Right,
+                preset: DoorPreset::Standard,
+                outward: 0.0,
+                longitudinal: -0.75,
+                mtr3_enabled: enabled,
+            });
+            fixture.save();
+            let path = fixture.root.join(format!("native-door-{enabled}.zip"));
+            let report = export(&mut fixture.container, &path, &options).unwrap();
+            assert_eq!(report.warnings.iter().any(|issue| issue.field.as_deref() == Some("models.doorAnimations.mtr3BaseAnimation")), enabled);
+            let files = unzip(&path);
+            assert!(files.keys().any(|path| path.ends_with(".bbmodel")));
+            let properties: Value = files.iter()
+                .find(|(name, _)| name.contains("/properties/vehicle/") && name.ends_with(".json"))
+                .map(|(_, bytes)| serde_json::from_slice(bytes).unwrap())
+                .unwrap();
+            assert_eq!(properties["door_max"], travel);
+            assert_eq!(properties["parts"].as_array().unwrap().iter()
+                .filter(|part| part["door_offset"] == offset).count(),
+                if enabled { 1 } else { asset.parts.len() * 2 });
+        }
+        fixture.finish();
     }
     #[test]
     fn exports_exterior_translucency_in_each_targets_native_format() {

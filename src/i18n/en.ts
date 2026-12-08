@@ -99,6 +99,7 @@ export const en = {
   objectAnimation: 'Object animation', animationType: 'Animation type', animationNone: 'None', animationDoor: 'Door',
   selectAnimationObject: 'Select a part in the model tree or viewport.',
   doorPlaybackHint: 'Door animations are saved with the project. Playback controls affect the preview.',
+  enableMtr3DoorAnimation: 'Enable for MTR 3 export',
   mtr3DoorBaseAnimation: 'MTR 3 uses the base train’s door animation and rounds travel to whole model pixels.',
   mtr3DoorSharedTravel: 'MTR 3 uses the base train’s door animation and applies the longest configured travel to all doors.',
   standard: 'Standard', standardSlow: 'Standard (slow)', constant: 'Constant', plugFast: 'Plug fast', plugSlow: 'Plug slow',

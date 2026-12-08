@@ -145,6 +145,9 @@ onBeforeUnmount(stop)
           </select>
         </label>
         <template v-if="selectedDoor">
+          <label>{{ t('enableMtr3DoorAnimation') }}
+            <input type="checkbox" :checked="selectedDoor.mtr3Enabled" @change="updateDoor({ mtr3Enabled: ($event.target as HTMLInputElement).checked })" />
+          </label>
           <label>{{ t('doorSide') }}<select :value="selectedDoor.side" @change="updateDoor({ side: ($event.target as HTMLSelectElement).value as DoorSide })"><option value="left">{{ t('left') }}</option><option value="right">{{ t('right') }}</option></select></label>
           <label>{{ t('preset') }}<select :value="selectedDoor.preset" @change="updateDoor({ preset: ($event.target as HTMLSelectElement).value as DoorPreset })"><option v-for="preset in doorPresets" :key="preset" :value="preset">{{ t(preset) }}</option></select></label>
           <label v-if="selectedDoor.preset === 'plugFast' || selectedDoor.preset === 'plugSlow'">{{ t('doorOutward') }}<input type="number" step="0.01" min="0" :value="selectedDoor.outward" :data-editor-history-value="selectedDoor.outward" @change="updateDistance('outward', $event)" /></label>
@@ -175,4 +178,5 @@ onBeforeUnmount(stop)
 .object-animation{display:grid;gap:8px}
 .object-animation .object-name{color:var(--e-text);overflow-wrap:anywhere}
 .object-animation label{display:grid;grid-template-columns:minmax(78px,1fr) minmax(0,1.5fr);gap:8px;align-items:center;color:var(--e-muted)}
+.object-animation input[type=checkbox]{width:16px;height:16px;min-height:0;margin:0;padding:0;accent-color:#b6bfd3}
 </style>

@@ -8,6 +8,7 @@ export interface DoorAnimation {
   preset: DoorPreset
   outward: number
   longitudinal: number
+  mtr3Enabled: boolean
 }
 
 export interface DoorPreviewTarget {

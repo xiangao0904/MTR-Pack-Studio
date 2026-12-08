@@ -136,6 +136,8 @@ pub struct DoorAnimation {
     pub preset: DoorPreset,
     pub outward: f64,
     pub longitudinal: f64,
+    #[serde(default, rename = "mtr3Enabled")]
+    pub mtr3_enabled: bool,
 }
 
 impl DoorAnimation {

@@ -101,6 +101,7 @@ export const zhCN = {
   objectAnimation: '对象动画', animationType: '动画类型', animationNone: '无', animationDoor: '车门',
   selectAnimationObject: '在模型树或视口中选择部件。',
   doorPlaybackHint: '车门动画随项目保存。播放控件仅用于预览。',
+  enableMtr3DoorAnimation: '在 MTR 3 导出中启用',
   mtr3DoorBaseAnimation: 'MTR 3 使用基础车型的车门动画，并将行程取整为模型像素。',
   mtr3DoorSharedTravel: 'MTR 3 使用基础车型的车门动画，同一列车的所有车门共用最长的设定行程。',
   standard: '标准', standardSlow: '标准（慢速）', constant: '匀速', plugFast: '快速塞拉', plugSlow: '慢速塞拉',

@@ -192,7 +192,7 @@ function editDoorAnimation(target: DoorPreviewTarget, changes: Partial<DoorAnima
   if (!layer || !target.partIds.length) return
   perform(() => {
     const animations = { ...layer.doorAnimations }
-    const defaults: DoorAnimation = { side: 'left', preset: 'standard', outward: 0.06, longitudinal: 0.7 }
+    const defaults: DoorAnimation = { side: 'left', preset: 'standard', outward: 0.06, longitudinal: 0.7, mtr3Enabled: false }
     for (const id of target.partIds) {
       if (changes === null) delete animations[id]
       else animations[id] = { ...(animations[id] ?? defaults), ...changes }
