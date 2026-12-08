@@ -124,7 +124,6 @@ const legacyCount = ref<number>()
 const defaultLegacyCount = computed(() => Math.max(1, Math.min(64, train.value?.previewConsist.length || 1)))
 const legacySlotIndex = ref(0)
 const selectedInstance = ref(0)
-const carriageToAdd = ref('')
 const isWholeTrain = computed(() => viewMode.value === 'consist')
 const dragIndex = ref<number>()
 const consistKeys = new WeakMap<object, number>()
@@ -158,8 +157,7 @@ const session = useEditorSession(train, {
 })
 const { canUndo, canRedo, flush, flushEdits, travelHistory } = session
 const carriage = computed(() => train.value?.carriages.find(item => item.id === selectedCarriageId.value))
-const addCarriageId = computed(() => train.value?.carriages.some(car => car.id === carriageToAdd.value)
-  ? carriageToAdd.value : selectedCarriageId.value)
+
 const modelOffsetAxes = ['axisX', 'axisY', 'axisZ'] as const
 
 function updateModelOffset(axis: number, input: HTMLInputElement) {
@@ -563,9 +561,8 @@ function onViewportSelect(selection: { partId: string; layerId: string; carriage
   }
   selectPart(selection.partId, selection.layerId, selection.carriageId, selection.instanceKey)
 }
-function addInstance() {
+function addInstance(carriageId: string) {
   const current = train.value
-  const carriageId = addCarriageId.value
   if (!current?.carriages.some(car => car.id === carriageId)) return
   perform(() => {
     current.previewConsist.push({ carriageId, reversed: false })
@@ -660,9 +657,16 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
           <button :class="{active:treeTab==='materials'}" :aria-pressed="treeTab==='materials'" @click="treeTab='materials'">{{ t('materials') }}</button>
         </div>
         <section v-if="treeTab==='consist'" class="consist-panel" :aria-label="t('consist')">
-          <div class="consist-heading" role="group" :aria-label="t('consistProfile')">
+          <div class="consist-heading profile-bar" role="group" :aria-label="t('consistProfile')">
             <button :aria-pressed="!legacyPreview" @click="changeConsistProfile('recommended')">{{ t('recommendedConsist') }}</button>
             <button :aria-pressed="legacyPreview" @click="changeConsistProfile('mtr3')">{{ t('mtr3Nte') }}</button>
+            <label v-if="!legacyPreview" class="add-slot">
+              <Plus :size="14" />{{ t('addCarriageToConsist') }}
+              <select :aria-label="t('carriageToAdd')" value="" @change="addInstance(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value=''">
+                <option value="" disabled>{{ t('carriageToAdd') }}</option>
+                <option v-for="car in train.carriages" :key="car.id" :value="car.id">{{ car.name }}</option>
+              </select>
+            </label>
           </div>
           <template v-if="legacyPreview">
             <div class="consist-heading legacy-settings">
@@ -671,29 +675,29 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
               <button :disabled="!carriage" @click="editorMode='model';tab='placement'">{{ t('placement') }}</button>
             </div>
             <div class="consist-items">
-              <button v-for="slot in legacySlots" :key="slot.index" :aria-pressed="activeLegacySlot?.index===slot.index" @click="selectLegacySlot(slot.index)">
+              <button class="slot-select legacy-slot" v-for="slot in legacySlots" :key="slot.index" :aria-pressed="activeLegacySlot?.index===slot.index" @click="selectLegacySlot(slot.index)">
                 <span>{{ slot.index + 1 }}</span>{{ slot.carriages.map(car=>car.name).join(', ') || t('emptyCarSlot') }}
               </button>
             </div>
             <p class="consist-note">{{ t('mtr3PreviewHint') }} {{ t('mtr3LengthHint') }}</p>
           </template>
           <template v-else>
-            <div class="consist-heading">
-              <select :value="addCarriageId" :aria-label="t('carriageToAdd')" @change="carriageToAdd=($event.target as HTMLSelectElement).value">
-                <option v-for="car in train.carriages" :key="car.id" :value="car.id">{{ car.name }}</option>
-              </select>
-              <button @click="addInstance"><Plus :size="14" />{{ t('addCarriageToConsist') }}</button>
-              <span class="tool-spacer" />
-              <button :disabled="!recommendedSelection" :title="t('reverseCarriage')" :aria-label="t('reverseCarriage')" @click="reverseInstance"><RotateCw :size="14" /></button>
-              <button :disabled="!recommendedSelection || selectedInstance===0" :title="t('moveUp')" :aria-label="t('moveUp')" @click="moveInstance(selectedInstance,selectedInstance-1)"><ArrowLeft :size="14" /></button>
-              <button :disabled="!recommendedSelection || selectedInstance>=train.previewConsist.length-1" :title="t('moveDown')" :aria-label="t('moveDown')" @click="moveInstance(selectedInstance,selectedInstance+1)"><ChevronRight :size="14" /></button>
-              <button :disabled="!recommendedSelection" :title="t('removeFromConsist')" :aria-label="t('removeFromConsist')" @click="removeInstance"><Trash2 :size="14" /></button>
-            </div>
             <TransitionGroup name="consist-order" tag="div" class="consist-items">
-              <button v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" draggable="true" :aria-pressed="selectedInstance===index"
-                @dragstart="dragIndex=index" @dragend="dragIndex=undefined" @dragover.prevent @drop.prevent="dropInstance(index)" @click="selectConsistInstance(index)">
-                <span>{{ index+1 }}</span>{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}<span>{{ instance.reversed ? '←' : '→' }}</span>
-              </button>
+              <div v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" class="slot-row" :class="{selected:selectedInstance===index}" draggable="true"
+                @dragstart="dragIndex=index" @dragend="dragIndex=undefined" @dragover.prevent @drop.prevent="dropInstance(index)">
+                <button class="slot-select" :aria-pressed="selectedInstance===index" @click="selectConsistInstance(index)">
+                  <span class="slot-number">{{ String(index+1).padStart(2,'0') }}</span>
+                  <img :src="thumbnails[instance.carriageId] || '/images/train-placeholder.svg'" alt="" />
+                  <span class="slot-name">{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}</span>
+                  <span class="slot-direction">{{ instance.reversed ? '←' : '→' }}</span>
+                </button>
+                <div v-if="selectedInstance===index" class="slot-actions">
+              <button :disabled="!recommendedSelection" :title="t('reverseCarriage')" :aria-label="t('reverseCarriage')" @click="reverseInstance"><RotateCw :size="14" /></button>
+              <button :disabled="!recommendedSelection || selectedInstance===0" :title="t('moveUp')" :aria-label="t('moveUp')" @click="moveInstance(selectedInstance,selectedInstance-1)"><ArrowUp :size="14" /></button>
+              <button :disabled="!recommendedSelection || selectedInstance>=train.previewConsist.length-1" :title="t('moveDown')" :aria-label="t('moveDown')" @click="moveInstance(selectedInstance,selectedInstance+1)"><ArrowDown :size="14" /></button>
+              <button :disabled="!recommendedSelection" :title="t('removeFromConsist')" :aria-label="t('removeFromConsist')" @click="removeInstance"><Trash2 :size="14" /></button>
+                </div>
+              </div>
               <small v-if="!train.previewConsist.length" key="empty">{{ t('emptyConsist') }}</small>
             </TransitionGroup>
           </template>
@@ -785,16 +789,25 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .hierarchy-divider{align-self:center;height:14px;width:1px;margin:0 4px;background:var(--e-border)}
 .materials-list{min-height:0;overflow:auto;padding:0 10px 8px}.material-row{display:flex;align-items:center;gap:9px;padding:8px 3px;border-bottom:1px solid var(--e-border);color:var(--e-text)}.material-row>span:nth-child(2){flex:1;min-width:0}.material-row strong,.material-row small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.material-row strong{font-size:12px;font-weight:500}.material-row small{font-size:10px;color:var(--e-quiet);margin-top:4px}.material-swatch{width:24px;height:24px;flex:none;border:1px solid var(--e-border);border-radius:3px}
 .material-row button,.layer-actions button{display:flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:27px;padding:0 7px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-raised);color:var(--e-muted);font-size:10px}.material-row button:hover,.layer-actions button:hover{background:var(--e-hover);color:var(--e-text)}.tree-empty{display:grid;place-items:center;min-height:90px;color:var(--e-quiet);font-size:12px}
-.consist-panel{min-width:0;overflow:auto;display:grid;align-content:start;gap:8px;padding:9px 12px;background:var(--e-surface)}
-.consist-heading{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-.consist-heading select,.consist-heading input{min-height:26px;max-width:135px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-bg);color:var(--e-text);font:inherit;padding:3px 6px}
-.consist-heading button{min-height:26px;display:flex;align-items:center;gap:4px;padding:0 6px;border:1px solid var(--e-border);border-radius:3px;background:transparent;color:var(--e-muted);font:inherit;white-space:nowrap}
-.consist-heading button:hover:not(:disabled),.consist-heading button[aria-pressed=true]{background:var(--e-selected);color:var(--e-text)}
-.legacy-settings label{display:flex;align-items:center;gap:6px;color:var(--e-muted)}.legacy-settings input[type=number]{width:52px}
-.consist-items{display:flex;align-items:center;gap:6px;overflow-x:auto;padding:2px}
-.consist-items button{display:flex;align-items:center;gap:8px;white-space:nowrap;padding:7px 9px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-raised);color:var(--e-muted);font:inherit}
-.consist-items button[aria-pressed=true]{border-color:#777983;background:var(--e-selected);color:var(--e-text)}.consist-items button span,.consist-items small,.consist-note{color:var(--e-quiet)}
-.consist-note{margin:0;font-size:11px;line-height:1.45}
+.consist-panel{min-height:0;min-width:0;overflow:auto;background:var(--e-surface)}
+.consist-heading{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.profile-bar{position:sticky;top:0;z-index:1;padding:6px 12px;background:var(--e-surface);border-bottom:1px solid var(--e-border)}
+.consist-panel button{display:inline-flex;align-items:center;border:0;background:transparent;color:var(--e-muted);font:inherit}
+.profile-bar button,.add-slot,.legacy-settings button{min-height:26px;padding:0 8px;border-radius:4px}
+.profile-bar button[aria-pressed=true]{background:var(--e-selected);color:var(--e-text)}
+.consist-panel button:hover:not(:disabled),.add-slot:hover{color:var(--e-text);background:var(--e-hover)}
+.add-slot{margin-left:auto;position:relative;display:flex;align-items:center;gap:5px;color:var(--e-text);box-shadow:inset 0 0 0 1px var(--e-border)}
+.add-slot select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}.add-slot:focus-within{outline:1px solid var(--e-muted)}
+.consist-items{display:grid;align-content:start;margin:4px 8px}
+.slot-row,.legacy-slot{min-width:0;min-height:34px;display:flex;align-items:center;border-bottom:1px solid var(--e-border)}
+.slot-row.selected,.legacy-slot[aria-pressed=true]{background:var(--e-selected);box-shadow:inset 2px 0 var(--e-muted)}
+.consist-panel .slot-select{flex:1;min-width:0;text-align:left;gap:10px;padding:3px 10px;min-height:34px;color:var(--e-text)}
+.slot-number,.slot-direction,.legacy-slot span{font-variant-numeric:tabular-nums;color:var(--e-quiet)}
+.slot-select img{width:36px;height:24px;object-fit:contain}.slot-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot-actions{display:flex;margin-right:5px}.slot-actions button{padding:5px;border-radius:3px}.slot-actions button:disabled{opacity:.28}
+.legacy-settings{padding:8px 12px;border-bottom:1px solid var(--e-border)}.legacy-settings label{display:flex;align-items:center;gap:6px;color:var(--e-muted)}
+.legacy-settings input{width:105px;padding:4px 6px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-bg);color:var(--e-text);font:inherit}.legacy-settings input[type=number]{width:48px}
+.consist-note,.consist-items small{margin:7px 12px;color:var(--e-quiet);font-size:11px;line-height:1.5}
 @media(prefers-reduced-motion:reduce){.carriage-order-move,.consist-order-move,.carriage-order-enter-active,.carriage-order-leave-active,.consist-order-enter-active,.consist-order-leave-active{transition:none!important}}
 .editor-status{position:absolute;left:0;right:0;bottom:0;height:25px;display:flex;align-items:center;gap:9px;padding:0 12px;border-top:1px solid var(--e-border);background:var(--e-surface);color:var(--e-quiet);font-size:10px}.editor-status i{width:2px;height:2px;border-radius:50%;background:var(--e-quiet)}.status-back{display:flex;align-items:center;gap:5px;margin-left:auto;padding:2px 6px;border:0;border-radius:3px;background:transparent;color:var(--e-muted);font-size:10px}.status-back:hover{background:var(--e-hover)}.status-right{display:flex;align-items:center;gap:5px;margin-left:8px}
 .scene-panel,.inspector-properties{display:flex;flex-direction:column;min-height:0;overflow:hidden}.scene-panel-title{height:38px;flex:none;display:flex;align-items:center;padding:0 13px;border-bottom:1px solid var(--e-border);color:var(--e-text);font-size:12px;font-weight:600}.scene-panel-content{min-height:0;overflow:auto}.inspector-splitter{display:grid;place-items:center;touch-action:none;cursor:row-resize;background:var(--e-bg);border-top:1px solid var(--e-border);border-bottom:1px solid var(--e-border)}.inspector-splitter:hover,.inspector-splitter:focus-visible{background:var(--e-hover);outline:none}.inspector-splitter span{width:34px;height:2px;border-radius:3px;background:var(--e-quiet)}.inspector-splitter:hover span,.inspector-splitter:focus-visible span{background:var(--e-text)}.inspector-tabs{height:38px;flex:none;display:grid;grid-template-columns:repeat(4,1fr);padding:0 6px;border-bottom:1px solid var(--e-border)}
@@ -813,5 +826,5 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .inspector-properties .model-file{margin-top:8px;font-size:10px}.layer-actions{display:flex;justify-content:space-between;gap:7px;padding:6px 0 10px}.binding-row{width:100%;min-height:33px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0;border:0;border-top:1px solid var(--e-border);background:none;color:var(--e-muted);font-size:10px;text-align:left}.binding-row:hover{color:var(--e-text)}.binding-row span:last-child{display:flex;align-items:center;gap:3px;color:var(--e-quiet)}
 .inline-warning,.compat-note{display:flex;align-items:flex-start;gap:7px;margin-top:8px;padding:8px;border-radius:3px;background:#302b23;color:#c7b48c;font-size:10px;line-height:1.5}.inspector-hint{margin:0 0 12px;color:var(--e-quiet);font-size:12px;line-height:1.6}.editor-loading{height:400px;display:grid;place-items:center;color:var(--studio-muted,#a4a5ad);font:12px var(--studio-font,'Segoe UI Variable','Segoe UI',sans-serif)}
 @media(max-width:1180px){.editor-toolbar{gap:7px}.tool-group{padding-right:7px}.tool-group button span{display:none}.carriage-actions button span{display:none}}
-@media(max-width:950px){.editor-toolbar{padding:0 8px;gap:5px}.tool-group button{padding:0 5px}.camera-picker{max-width:112px}.camera-picker select{max-width:84px}.carriage-card{gap:7px;padding:7px 5px}.carriage-preview{width:64px}.inspector-content{padding:0 10px 12px}.inspector-properties label{grid-template-columns:85px minmax(0,1fr)}.inspector-properties .color-field{grid-template-columns:85px 32px minmax(0,1fr)}.consist-heading button{font-size:9px}.consist-heading select{max-width:108px}}
+@media(max-width:950px){.editor-toolbar{padding:0 8px;gap:5px}.tool-group button{padding:0 5px}.camera-picker{max-width:112px}.camera-picker select{max-width:84px}.carriage-card{gap:7px;padding:7px 5px}.carriage-preview{width:64px}.inspector-content{padding:0 10px 12px}.inspector-properties label{grid-template-columns:85px minmax(0,1fr)}.inspector-properties .color-field{grid-template-columns:85px 32px minmax(0,1fr)}}
 </style>
