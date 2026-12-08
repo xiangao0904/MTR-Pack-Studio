@@ -14,7 +14,7 @@ export function carriageThumbnailSignature(carriage: CarriageDefinition, assets:
     materialBindings: item.materialBindings,
   })
   return JSON.stringify({
-    version: 'studio-thumbnail-v2',
+    version: 'studio-thumbnail-v3',
     modelOffset: carriage.modelOffset?.some(value => value !== 0) ? carriage.modelOffset : undefined,
     body: carriage.bodyModels.map(layer),
     bogie1: { position: carriage.bogie1Models.length ? carriage.bogie1Position : undefined, layers: carriage.bogie1Models.map(layer) },

@@ -550,7 +550,8 @@ function frameContent(animate = true, allowHiddenFallback = false, includeGuides
     }
   }
   if (box.isEmpty()) return false
-  const fromPosition = camera.position.clone(), fromTarget = controls.target.clone(), fromHeight = orthoHeight
+  const fromPosition = camera.position.clone(), fromTarget = controls.target.clone()
+  const fromHeight = camera instanceof THREE.OrthographicCamera ? orthoHeight / camera.zoom : orthoHeight
   const center = box.getCenter(new THREE.Vector3()); const extent = box.getSize(new THREE.Vector3())
   const size = Math.max(2, extent.length()); camera.near = .01; camera.far = Math.max(1000, size * 20)
   if (camera instanceof THREE.PerspectiveCamera) positionCamera(camera, box, props.renderMode)
@@ -604,7 +605,11 @@ function disposeControls() {
 function captureThumbnail(carriageId: string, signature: string) {
   if (!renderer || !content) return
   const box = contentBounds(); if(box.isEmpty())return
-  const thumbCamera = new THREE.PerspectiveCamera(45, 1.5, .01, 10000); positionCamera(thumbCamera,box,'studio')
+  const center = box.getCenter(new THREE.Vector3()), extent = box.getSize(new THREE.Vector3())
+  const thumbCamera = new THREE.PerspectiveCamera(30, 1.5, .01, 10000)
+  const distance = Math.max(extent.y, extent.z / thumbCamera.aspect, .1) * .56 / Math.tan(Math.PI / 12)
+  thumbCamera.position.copy(center).x += extent.x / 2 + distance
+  thumbCamera.lookAt(center)
   const thumbScene=new THREE.Scene(),thumbContent=content.clone(true);thumbScene.add(thumbContent)
   const size = renderer.getSize(new THREE.Vector2()),ratio=renderer.getPixelRatio()
   let thumbPipeline:PreviewRenderer|undefined,thumbMap:PreviewEnvironmentMap|undefined,thumbEnvironment:PreviewEnvironment|undefined,data:string|undefined
@@ -805,28 +810,47 @@ function updateSelection() {
 }
 function isVisible(object: THREE.Object3D): boolean { return object.visible && (!object.parent || isVisible(object.parent)) }
 function pointerDown(event:PointerEvent){pointerStart.set(event.clientX,event.clientY)}
+function cancelTweenOnDrag(event: PointerEvent) {
+  if (event.buttons && Math.hypot(event.clientX - pointerStart.x, event.clientY - pointerStart.y) > 4) cancelCameraTween()
+}
 function cancelCameraTween(){cameraTween=undefined}
-function panToCarriage(z: number) {
+function panToCarriage(z: number, length: number, width: number, closeUp: boolean) {
   if (!camera || !controls) return
   orbitSettling = false
   const fromPosition = camera.position.clone(), fromTarget = controls.target.clone()
+  const offset = fromPosition.clone().sub(fromTarget)
   const toTarget = fromTarget.clone().setZ(z)
-  const toPosition = fromPosition.clone().add(new THREE.Vector3(0, 0, z - fromTarget.z))
+  let toHeight = orthoHeight
+  if (closeUp) {
+    const aspect = Math.max(.1, (host.value?.clientWidth || 1) / (host.value?.clientHeight || 1))
+    const height = Math.max(width, length / aspect, 2) * 1.5
+    toTarget.set(0, Math.max(1, width / 2), z)
+    if (camera instanceof THREE.PerspectiveCamera) {
+      offset.setLength(height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2))) + length / 3)
+    } else toHeight = height * camera.zoom
+  } else if (cameraTween?.smoothStart) {
+    offset.copy(cameraTween.toPosition).sub(cameraTween.toTarget)
+    toTarget.copy(cameraTween.toTarget).z = z
+    toHeight = cameraTween.toHeight
+  }
+  const toPosition = toTarget.clone().add(offset)
   if (reducedMotion()) {
     cameraTween = undefined
+    orthoHeight = toHeight
+    updateProjection()
     camera.position.copy(toPosition)
     controls.target.copy(toTarget)
     camera.lookAt(toTarget)
   } else {
     cameraTween = { start: performance.now(), fromPosition, fromTarget, toPosition, toTarget,
-      fromHeight: orthoHeight, toHeight: orthoHeight, smoothStart: true }
+      fromHeight: orthoHeight, toHeight, smoothStart: true }
   }
   requestRender()
 }
 function advanceCameraTween(now:number){
   if(!cameraTween||!camera||!controls)return
   const tween=cameraTween, progress=THREE.MathUtils.clamp((now-tween.start)/(tween.smoothStart ? 360 : 260),0,1)
-  const eased = tween.smoothStart ? progress * progress * (3 - 2 * progress) : 1 - Math.pow(1 - progress, 3)
+  const eased = progress * progress * (3 - 2 * progress)
   camera.position.lerpVectors(tween.fromPosition,tween.toPosition,eased)
   controls.target.lerpVectors(tween.fromTarget,tween.toTarget,eased)
   if(camera instanceof THREE.OrthographicCamera){orthoHeight=THREE.MathUtils.lerp(tween.fromHeight,tween.toHeight,eased);updateProjection()}
@@ -852,7 +876,7 @@ onMounted(()=>{
   environmentMap = new PreviewEnvironmentMap(renderer)
   environment = new PreviewEnvironment(scene, undefined, pipeline.lighting); updateEnvironment()
   grid=new THREE.GridHelper(100,100,0x42454b,0x26292e);grid.visible=props.showGrid;scene.add(grid)
-  renderer.domElement.addEventListener('click',click);renderer.domElement.addEventListener('pointerdown',pointerDown);renderer.domElement.addEventListener('pointerdown',cancelCameraTween);renderer.domElement.addEventListener('wheel',cancelCameraTween)
+  renderer.domElement.addEventListener('click',click);renderer.domElement.addEventListener('pointerdown',pointerDown);renderer.domElement.addEventListener('pointermove',cancelTweenOnDrag);renderer.domElement.addEventListener('wheel',cancelCameraTween)
   resize = new ResizeObserver(() => {
     if (!host.value || !renderer || !camera) return
     const { clientWidth, clientHeight } = host.value
@@ -886,7 +910,7 @@ watch(()=>props.showGrid, value => {
 watch(()=>props.wireframe,updateWireframe)
 watch(()=>props.settings,updateViewportSettings,{deep:true})
 watch(()=>props.renderMode,()=>{const from=environment?.lightingMood();updateEnvironment();const to=environment?.lightingMood();if(from&&to&&!reducedMotion()){lightingTween={start:performance.now(),from,to};environment?.blendLighting(from,to,0);modeTransitionKey.value++}updateWireframe();if(props.renderMode === 'minecraft' && !minecraftFramed)frameContent()})
-onBeforeUnmount(()=>{disposed=true;generation++;railGeneration++;if(skyTimer!==undefined)clearTimeout(skyTimer);if(thumbnailTimer!==undefined)clearTimeout(thumbnailTimer);stopRendering();resize?.disconnect();disposeControls();pipeline?.dispose();environment?.dispose();environmentMap?.dispose();disposePreviewCache();if(rails){previewRoot.remove(rails);disposeRepeatedRails(rails)}if(railSource)disposeObject(railSource);if(scene)disposeObject(scene);renderer?.domElement.removeEventListener('pointerdown',cancelCameraTween);renderer?.domElement.removeEventListener('wheel',cancelCameraTween);renderer?.dispose();renderer?.domElement.remove()})
+onBeforeUnmount(()=>{disposed=true;generation++;railGeneration++;if(skyTimer!==undefined)clearTimeout(skyTimer);if(thumbnailTimer!==undefined)clearTimeout(thumbnailTimer);stopRendering();resize?.disconnect();disposeControls();pipeline?.dispose();environment?.dispose();environmentMap?.dispose();disposePreviewCache();if(rails){previewRoot.remove(rails);disposeRepeatedRails(rails)}if(railSource)disposeObject(railSource);if(scene)disposeObject(scene);renderer?.domElement.removeEventListener('pointermove',cancelTweenOnDrag);renderer?.domElement.removeEventListener('wheel',cancelCameraTween);renderer?.dispose();renderer?.domElement.remove()})
 defineExpose({fitView:(includeGuides = false)=>frameContent(true, false, includeGuides), panToCarriage})
 </script>
 <template><div ref="host" class="model-viewport"><div v-if="modeTransitionKey" :key="modeTransitionKey" class="viewport-mode-wash" aria-hidden="true"/><svg class="orientation" viewBox="-45 -45 90 90" aria-hidden="true"><g v-for="axis in orientationAxes" :key="axis.name" :stroke="axis.color" :fill="axis.color"><line x1="0" y1="0" :x2="axis.x" :y2="axis.y" stroke-width="1.6"/><text :x="axis.x * 1.3" :y="axis.y * 1.3 + 4" text-anchor="middle" stroke="none">{{ axis.name }}</text></g></svg><div v-if="!assets.length" class="viewport-empty">{{ t('previewEmpty') }}</div></div></template>

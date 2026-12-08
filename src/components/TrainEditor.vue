@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Box, BoxSelect, ChevronRight, Copy, Eye, EyeOff, FileBox, Grid3X3, Maximize, Plus, RotateCw, Search, Trash2, Upload, Undo2, Redo2, TrainTrack } from '@lucide/vue'
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Box, BoxSelect, ChevronRight, Copy, Eye, EyeOff, FileBox, Grid3X3, Maximize, Plus, Search, Trash2, Upload, Undo2, Redo2, TrainTrack } from '@lucide/vue'
 import { toPreviewLayer } from '../lib/preview-layer'
 import EditorWorkspace from './EditorWorkspace.vue'
 import LoadingProgress from './LoadingProgress.vue'
@@ -130,7 +130,7 @@ const consistKeys = new WeakMap<object, number>()
 let nextConsistKey = 0
 function consistKey(instance: object) { let key = consistKeys.get(instance); if (!key) { key = ++nextConsistKey; consistKeys.set(instance, key) } return key }
 const thumbnails = ref<Record<string,string>>({})
-const viewport = ref<{ fitView: (includeGuides?: boolean) => void; panToCarriage: (z: number) => void }>()
+const viewport = ref<{ fitView: (includeGuides?: boolean) => void; panToCarriage: (z: number, length: number, width: number, closeUp: boolean) => void }>()
 let frameOnReady = false
 const editorRoot = ref<HTMLElement>()
 let alive = true
@@ -477,7 +477,9 @@ function setPartRenderStage(value: string) {
     else delete layer.partRenderStages[id]
   }
 }
+let carriageFocused = false
 function fitPreview() {
+  carriageFocused = false
   if (viewportReady.value) viewport.value?.fitView(isWholeTrain.value || legacyPreview.value)
   else frameOnReady = true
 }
@@ -512,10 +514,11 @@ function updateLegacyCount(input: HTMLInputElement) {
   if (activeLegacySlot.value) selectLegacySlot(activeLegacySlot.value.index, false)
   void nextTick(fitPreview)
 }
-function focusCarriage(z: number) {
+function focusCarriage(z: number, length: number, width: number) {
   if (!isWholeTrain.value) return
   frameOnReady = false
-  viewport.value?.panToCarriage(z)
+  viewport.value?.panToCarriage(z, length, width, !carriageFocused)
+  carriageFocused = true
 }
 function selectConsistInstance(index: number, pan = true) {
   const item = recommendedInstances.value.find(instance => instance.index === index)
@@ -523,7 +526,7 @@ function selectConsistInstance(index: number, pan = true) {
   selectedInstance.value = index
   selectedCarriageId.value = item.carriage.id
   selectedInstanceKey.value = ''
-  if (pan) focusCarriage(item.z)
+  if (pan) focusCarriage(item.z, item.carriage.length, item.carriage.width)
 }
 function restoreConsistSelection() {
   if (recommendedSelection.value?.carriage.id === selectedCarriageId.value) return
@@ -539,7 +542,7 @@ function selectLegacySlot(index: number, pan = true) {
     selectedCarriageId.value = slot.carriages[0]!.id
   }
   selectedInstanceKey.value = ''
-  if (pan) focusCarriage(slot.z)
+  if (pan) focusCarriage(slot.z, slot.length, slot.width)
 }
 function selectLibraryCarriage(id: string) {
   selectedCarriageId.value = id
@@ -556,8 +559,8 @@ function selectLibraryCarriage(id: string) {
 function onViewportSelect(selection: { partId: string; layerId: string; carriageId: string; instanceKey?: string }) {
   if (isWholeTrain.value && selection.instanceKey) {
     const index = Number(selection.instanceKey.split(':', 1)[0])
-    if (legacyPreview.value && (treeTab.value === 'consist' || activeLegacySlot.value?.index !== index)) selectLegacySlot(index)
-    if (!legacyPreview.value && (treeTab.value === 'consist' || selectedInstance.value !== index)) selectConsistInstance(index)
+    if (legacyPreview.value && (!carriageFocused || treeTab.value === 'consist' || activeLegacySlot.value?.index !== index)) selectLegacySlot(index)
+    if (!legacyPreview.value && (!carriageFocused || treeTab.value === 'consist' || selectedInstance.value !== index)) selectConsistInstance(index)
   }
   selectPart(selection.partId, selection.layerId, selection.carriageId, selection.instanceKey)
 }
@@ -586,6 +589,14 @@ function removeInstance() {
     selectedInstance.value = Math.min(selectedInstance.value, Math.max(0, instances.length - 1))
     selectConsistInstance(selectedInstance.value)
   })
+}
+function runSlotAction(index: number, select: HTMLSelectElement) {
+  const action = select.value
+  select.value = ''
+  if (action === 'reverse') reverseInstance()
+  if (action === 'remove') removeInstance()
+  if (action === 'previous') moveInstance(index,index-1)
+  if (action === 'next') moveInstance(index,index+1)
 }
 function reverseInstance(){perform(()=>{const item=train.value?.previewConsist[selectedInstance.value];if(item)item.reversed=!item.reversed})}
 function dropInstance(index:number){if(dragIndex.value!==undefined)moveInstance(dragIndex.value,index);dragIndex.value=undefined}
@@ -658,15 +669,10 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
         </div>
         <section v-if="treeTab==='consist'" class="consist-panel" :aria-label="t('consist')">
           <div class="consist-heading profile-bar" role="group" :aria-label="t('consistProfile')">
-            <button :aria-pressed="!legacyPreview" @click="changeConsistProfile('recommended')">{{ t('recommendedConsist') }}</button>
-            <button :aria-pressed="legacyPreview" @click="changeConsistProfile('mtr3')">{{ t('mtr3Nte') }}</button>
-            <label v-if="!legacyPreview" class="add-slot">
-              <Plus :size="14" />{{ t('addCarriageToConsist') }}
-              <select :aria-label="t('carriageToAdd')" value="" @change="addInstance(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value=''">
-                <option value="" disabled>{{ t('carriageToAdd') }}</option>
-                <option v-for="car in train.carriages" :key="car.id" :value="car.id">{{ car.name }}</option>
-              </select>
-            </label>
+            <select class="profile-select" :aria-label="t('consistProfile')" :value="consistProfile" @change="changeConsistProfile(($event.target as HTMLSelectElement).value as typeof consistProfile)">
+              <option value="recommended">{{ t('recommendedConsist') }}</option>
+              <option value="mtr3">{{ t('mtr3Nte') }}</option>
+            </select>
           </div>
           <template v-if="legacyPreview">
             <div class="consist-heading legacy-settings">
@@ -687,18 +693,28 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
                 @dragstart="dragIndex=index" @dragend="dragIndex=undefined" @dragover.prevent @drop.prevent="dropInstance(index)">
                 <button class="slot-select" :aria-pressed="selectedInstance===index" @click="selectConsistInstance(index)">
                   <span class="slot-number">{{ String(index+1).padStart(2,'0') }}</span>
-                  <img :src="thumbnails[instance.carriageId] || '/images/train-placeholder.svg'" alt="" />
+                  <img :class="{reversed:instance.reversed}" :src="thumbnails[instance.carriageId] || '/images/train-placeholder.svg'" alt="" />
                   <span class="slot-name">{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}</span>
-                  <span class="slot-direction">{{ instance.reversed ? '←' : '→' }}</span>
+
                 </button>
-                <div v-if="selectedInstance===index" class="slot-actions">
-              <button :disabled="!recommendedSelection" :title="t('reverseCarriage')" :aria-label="t('reverseCarriage')" @click="reverseInstance"><RotateCw :size="14" /></button>
-              <button :disabled="!recommendedSelection || selectedInstance===0" :title="t('moveUp')" :aria-label="t('moveUp')" @click="moveInstance(selectedInstance,selectedInstance-1)"><ArrowUp :size="14" /></button>
-              <button :disabled="!recommendedSelection || selectedInstance>=train.previewConsist.length-1" :title="t('moveDown')" :aria-label="t('moveDown')" @click="moveInstance(selectedInstance,selectedInstance+1)"><ArrowDown :size="14" /></button>
-              <button :disabled="!recommendedSelection" :title="t('removeFromConsist')" :aria-label="t('removeFromConsist')" @click="removeInstance"><Trash2 :size="14" /></button>
-                </div>
+                <label v-if="selectedInstance===index" class="slot-menu">
+                  <span aria-hidden="true">···</span>
+                  <select :aria-label="t('carriageActions')" value="" @change="runSlotAction(index,$event.target as HTMLSelectElement)">
+                    <option value="" disabled>{{ t('carriageActions') }}</option>
+                    <option value="reverse">{{ t('reverseCarriage') }}</option>
+                    <option v-if="index>0" value="previous">{{ t('moveEarlier') }}</option>
+                    <option v-if="index+1<train.previewConsist.length" value="next">{{ t('moveLater') }}</option>
+                    <option value="remove">{{ t('removeFromConsist') }}</option>
+                  </select>
+                </label>
               </div>
-              <small v-if="!train.previewConsist.length" key="empty">{{ t('emptyConsist') }}</small>
+            <label key="add" class="add-slot">
+              <Plus :size="14" />{{ t('addCarriageToConsist') }}
+              <select :aria-label="t('carriageToAdd')" value="" @change="addInstance(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value=''">
+                <option value="" disabled>{{ t('carriageToAdd') }}</option>
+                <option v-for="car in train.carriages" :key="car.id" :value="car.id">{{ car.name }}</option>
+              </select>
+            </label>
             </TransitionGroup>
           </template>
         </section>
@@ -796,15 +812,18 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .profile-bar button,.add-slot,.legacy-settings button{min-height:26px;padding:0 8px;border-radius:4px}
 .profile-bar button[aria-pressed=true]{background:var(--e-selected);color:var(--e-text)}
 .consist-panel button:hover:not(:disabled),.add-slot:hover{color:var(--e-text);background:var(--e-hover)}
-.add-slot{margin-left:auto;position:relative;display:flex;align-items:center;gap:5px;color:var(--e-text);box-shadow:inset 0 0 0 1px var(--e-border)}
-.add-slot select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}.add-slot:focus-within{outline:1px solid var(--e-muted)}
-.consist-items{display:grid;align-content:start;margin:4px 8px}
-.slot-row,.legacy-slot{min-width:0;min-height:34px;display:flex;align-items:center;border-bottom:1px solid var(--e-border)}
-.slot-row.selected,.legacy-slot[aria-pressed=true]{background:var(--e-selected);box-shadow:inset 2px 0 var(--e-muted)}
-.consist-panel .slot-select{flex:1;min-width:0;text-align:left;gap:10px;padding:3px 10px;min-height:34px;color:var(--e-text)}
-.slot-number,.slot-direction,.legacy-slot span{font-variant-numeric:tabular-nums;color:var(--e-quiet)}
-.slot-select img{width:36px;height:24px;object-fit:contain}.slot-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.slot-actions{display:flex;margin-right:5px}.slot-actions button{padding:5px;border-radius:3px}.slot-actions button:disabled{opacity:.28}
+.profile-select{border:0;border-radius:4px;padding:4px;background:var(--e-surface);color:var(--e-text);font:inherit;cursor:pointer}
+.consist-items{display:flex;align-items:center;overflow-x:auto;padding:14px 12px;gap:14px}
+.slot-row,.legacy-slot{position:relative;flex:0 0 auto;border-radius:5px;background:var(--e-bg)}
+.slot-row+.slot-row::before,.legacy-slot+.legacy-slot::before{content:"";position:absolute;width:14px;height:1px;left:-14px;top:40%;background:var(--e-muted)}
+.slot-row.selected,.legacy-slot[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--e-muted);background:var(--e-selected)}
+.consist-panel .slot-select{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:3px 7px;text-align:left;padding:6px 9px;width:128px;border-radius:5px;color:var(--e-text)}
+.slot-select img{grid-row:1;grid-column:1/-1;width:100%;height:48px;object-fit:contain}.slot-select img.reversed{transform:scaleX(-1)}
+.slot-number,.legacy-slot span{font-variant-numeric:tabular-nums;color:var(--e-quiet)}.slot-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot-menu,.add-slot{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:5px;color:var(--e-muted);cursor:pointer}
+.slot-menu{position:absolute;right:3px;top:2px;width:23px;background:var(--e-surface);border-radius:3px}
+.add-slot{flex:none;height:40px;border:1px dashed var(--e-border)}
+.slot-menu select,.add-slot select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}.slot-menu:focus-within,.add-slot:focus-within{outline:1px solid var(--e-muted)}
 .legacy-settings{padding:8px 12px;border-bottom:1px solid var(--e-border)}.legacy-settings label{display:flex;align-items:center;gap:6px;color:var(--e-muted)}
 .legacy-settings input{width:105px;padding:4px 6px;border:1px solid var(--e-border);border-radius:3px;background:var(--e-bg);color:var(--e-text);font:inherit}.legacy-settings input[type=number]{width:48px}
 .consist-note,.consist-items small{margin:7px 12px;color:var(--e-quiet);font-size:11px;line-height:1.5}
