@@ -396,30 +396,59 @@ fn delete_eye_candy(state: State<AppState>, eye_candy_id: String) -> Result<(), 
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EyeCandyImportResult { eye_candy: EyeCandyDefinition, asset: AssetDefinition }
+struct EyeCandyImportResult {
+    eye_candy: EyeCandyDefinition,
+    asset: AssetDefinition,
+    materials: Vec<model::ModelMaterial>,
+}
 
-fn replacement_eye_candy_model(container: &mut Container, asset: &AssetDefinition, previous: Option<&ModelLayer>) -> Result<ModelLayer, String> {
-    let Some(previous) = previous else { return Ok(new_model_layer(asset)); };
-    let document: model::ModelDocument = rmp_serde::from_slice(&container.read_blob(&asset.document_hash)?).map_err(|e|e.to_string())?;
-    let mut layer = previous.clone();
-    layer.asset_id = asset.id.clone(); layer.name = asset.name.clone(); layer.part_rules.clear();
-    layer.material_bindings.retain(|binding|document.materials.iter().any(|material|material.id==binding.material_id));
-    layer.hidden_parts.retain(|id|asset.parts.iter().any(|part|&part.id==id));
-    layer.part_transforms.retain(|id,_|asset.parts.iter().any(|part|&part.id==id));
-    layer.part_render_stages.retain(|id,_|asset.parts.iter().any(|part|&part.id==id));
-    Ok(layer)
+fn replace_layer_asset(layer: &mut ModelLayer, asset: &AssetDefinition, materials: &[model::ModelMaterial]) {
+    let parts: std::collections::HashSet<_> = asset.parts.iter().map(|part| &part.id).collect();
+    let material_ids: std::collections::HashSet<_> = materials.iter().map(|material| &material.id).collect();
+    layer.asset_id.clone_from(&asset.id);
+    layer.material_bindings.retain(|binding| material_ids.contains(&binding.material_id));
+    layer.hidden_parts.retain(|id| parts.contains(id));
+    layer.part_transforms.retain(|id, _| parts.contains(id));
+    layer.part_render_stages.retain(|id, _| parts.contains(id));
+    layer.part_rules.retain(|id, _| parts.contains(id));
+    layer.door_animations.retain(|id, _| parts.contains(id));
 }
 
 fn import_eye_candy_model_into(container: &mut Container, eye_candy_id: &str, path: &Path, dependency_overrides: &std::collections::BTreeMap<String, String>, expected_revision: u64) -> Result<EyeCandyImportResult, String> {
+    edit_eye_candy_model(container, eye_candy_id, expected_revision, RevisionCheck::Import, |container| {
+        import_model_asset_into(container, path, dependency_overrides)
+    })
+}
+
+fn edit_eye_candy_model(
+    container: &mut Container,
+    eye_candy_id: &str,
+    expected_revision: u64,
+    revision_check: RevisionCheck,
+    load_asset: impl FnOnce(&mut Container) -> Result<AssetDefinition, String>,
+) -> Result<EyeCandyImportResult, String> {
     let index = entry_index::<EyeCandyDefinition>(container, eye_candy_id)?;
     let mut eye_candy = read_document::<EyeCandyDefinition>(container, index)?;
-    check_revision(&eye_candy, Some(expected_revision), RevisionCheck::Import)?;
+    check_revision(&eye_candy, Some(expected_revision), revision_check)?;
     eye_candy.revision = next_revision(&eye_candy)?;
     commit_edit(container, |container| {
-        let asset = import_model_asset_into(container, path, dependency_overrides)?;
-        eye_candy.models = vec![replacement_eye_candy_model(container, &asset, eye_candy.models.first())?];
+        let mut asset = load_asset(container)?;
+        let document = read_model_document(container, &asset)?;
+        enrich_model_asset(container, &mut asset, &document)?;
+        let layer = if let Some(previous) = eye_candy.models.first() {
+            let mut layer = previous.clone();
+            replace_layer_asset(&mut layer, &asset, &document.materials);
+            layer.name.clone_from(&asset.name);
+            layer.part_rules.clear();
+            layer.door_animations.clear();
+            layer
+        } else {
+            new_model_layer(&asset)
+        };
+        validate_static_layer::<EyeCandyDefinition>(container, &layer, "An eye candy material references an invalid texture.")?;
+        eye_candy.models = vec![layer];
         write_document(container, index, &eye_candy)?;
-        Ok(EyeCandyImportResult { eye_candy, asset })
+        Ok(EyeCandyImportResult { eye_candy, asset, materials: document.materials })
     })
 }
 
@@ -427,6 +456,13 @@ fn import_eye_candy_model_into(container: &mut Container, eye_candy_id: &str, pa
 fn import_eye_candy_model(state: State<AppState>, eye_candy_id: String, path: String, dependency_overrides: std::collections::BTreeMap<String, String>, expected_revision: u64) -> Result<EyeCandyImportResult, String> {
     let mut active = state.active.lock().map_err(|_| lock_error())?;
     import_eye_candy_model_into(&mut active.as_mut().ok_or("No project is open.")?.container, &eye_candy_id, Path::new(&path), &dependency_overrides, expected_revision)
+}
+
+#[tauri::command(async)]
+fn attach_eye_candy_model(state: State<AppState>, eye_candy_id: String, asset_id: String, expected_revision: u64) -> Result<EyeCandyImportResult, String> {
+    let mut active = state.active.lock().map_err(|_| lock_error())?;
+    let container = &mut active.as_mut().ok_or("No project is open.")?.container;
+    edit_eye_candy_model(container, &eye_candy_id, expected_revision, RevisionCheck::Save, |container| read_asset(container, &asset_id))
 }
 
 fn create_rail_into(container: &mut Container, name: &str, export_id: &str) -> Result<ContentEntry, String> {
@@ -560,8 +596,14 @@ fn write_train_and_references(
                 updated.export_id.clone_from(&target.export_id);
                 updated.placement.clone_from(&target.placement);
                 for layer in updated.body_models.iter_mut().chain(&mut updated.bogie_1_models).chain(&mut updated.bogie_2_models) {
-                    layer.part_rules = target.model_layers().find(|old| old.id == layer.id)
-                        .map(|old| old.part_rules.clone()).unwrap_or_default();
+                    layer.part_rules.clear();
+                    if let Some(old) = target.model_layers().find(|old| old.id == layer.id) {
+                        layer.part_rules.clone_from(&old.part_rules);
+                        if layer.asset_id != old.asset_id && !layer.part_rules.is_empty() {
+                            let asset = read_asset(container, &layer.asset_id)?;
+                            layer.part_rules.retain(|id, _| asset.parts.iter().any(|part| &part.id == id));
+                        }
+                    }
                 }
                 if &updated != target {
                     dirty = true;
@@ -625,40 +667,76 @@ fn analyze_model_import(path: String, dependency_overrides: std::collections::BT
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ModelImportResult { train: TrainDefinition, asset: AssetDefinition }
-
-#[tauri::command(async)]
-fn import_model(state: State<AppState>, train_id: String, carriage_id: String, slot: String, path: String, dependency_overrides: std::collections::BTreeMap<String, String>, expected_revision: Option<u64>) -> Result<ModelImportResult, String> {
-    let mut active = state.active.lock().map_err(|_| lock_error())?;
-    let session = active.as_mut().ok_or("Open a project before importing a model.")?;
-    import_model_into(&mut session.container, &train_id, &carriage_id, &slot, &path, &dependency_overrides, expected_revision)
+struct ModelImportResult {
+    train: TrainDefinition,
+    asset: AssetDefinition,
+    materials: Vec<model::ModelMaterial>,
+    layer_id: String,
 }
 
-fn import_model_into(container: &mut Container, train_id: &str, carriage_id: &str, slot: &str, path: &str, dependency_overrides: &std::collections::BTreeMap<String, String>, expected_revision: Option<u64>) -> Result<ModelImportResult, String> {
-    let entry_index = entry_index::<TrainDefinition>(container, &train_id)?; let mut train = read_document::<TrainDefinition>(container, entry_index)?;
-    check_revision(&train, expected_revision, RevisionCheck::Import)?;
-    if !train.carriages.iter().any(|item| item.id == carriage_id) { return Err("The selected carriage no longer exists.".into()); }
-    if !matches!(slot, "body" | "bogie1" | "bogie2") { return Err("Choose a valid carriage model slot.".into()); }
-    let previous = train.clone();
-    train.revision = next_revision(&train)?;
-    commit_edit(container, |container| {
-        let asset = import_model_asset_into(container, Path::new(path), dependency_overrides)?;
-        attach_train_layer(&mut train, carriage_id, slot, &asset)?;
-        write_train_and_references(container, entry_index, &train, &previous)?;
-        Ok(ModelImportResult { train, asset })
+struct TrainModelTarget<'a> {
+    train_id: &'a str,
+    carriage_id: &'a str,
+    slot: &'a str,
+    replace_layer_id: Option<&'a str>,
+}
+
+#[tauri::command(async)]
+fn import_model(state: State<AppState>, train_id: String, carriage_id: String, slot: String, path: String, dependency_overrides: std::collections::BTreeMap<String, String>, expected_revision: Option<u64>, replace_layer_id: Option<String>) -> Result<ModelImportResult, String> {
+    let mut active = state.active.lock().map_err(|_| lock_error())?;
+    let session = active.as_mut().ok_or("Open a project before importing a model.")?;
+    let target = TrainModelTarget { train_id: &train_id, carriage_id: &carriage_id, slot: &slot, replace_layer_id: replace_layer_id.as_deref() };
+    import_model_into(&mut session.container, target, &path, &dependency_overrides, expected_revision)
+}
+
+fn import_model_into(container: &mut Container, target: TrainModelTarget<'_>, path: &str, dependency_overrides: &std::collections::BTreeMap<String, String>, expected_revision: Option<u64>) -> Result<ModelImportResult, String> {
+    edit_train_model(container, target, expected_revision, RevisionCheck::Import, |container| {
+        import_model_asset_into(container, Path::new(path), dependency_overrides)
     })
 }
 
-fn attach_train_layer(train: &mut TrainDefinition, carriage_id: &str, slot: &str, asset: &AssetDefinition) -> Result<(), String> {
-    let carriage = train.carriages.iter_mut().find(|item| item.id == carriage_id).ok_or("The selected carriage no longer exists.")?;
-    let layers = match slot {
-        "body" => &mut carriage.body_models,
-        "bogie1" => &mut carriage.bogie_1_models,
-        "bogie2" => &mut carriage.bogie_2_models,
-        _ => return Err("Choose a valid carriage model slot.".into()),
-    };
-    layers.push(new_model_layer(asset));
-    Ok(())
+fn edit_train_model(
+    container: &mut Container,
+    target: TrainModelTarget<'_>,
+    expected_revision: Option<u64>,
+    revision_check: RevisionCheck,
+    load_asset: impl FnOnce(&mut Container) -> Result<AssetDefinition, String>,
+) -> Result<ModelImportResult, String> {
+    let index = entry_index::<TrainDefinition>(container, target.train_id)?;
+    let mut train = read_document::<TrainDefinition>(container, index)?;
+    check_revision(&train, expected_revision, revision_check)?;
+    let previous = train.clone();
+    train.revision = next_revision(&train)?;
+    let (asset, materials, layer_id) = commit_edit(container, |container| {
+        let carriage = train.carriages.iter_mut().find(|item| item.id == target.carriage_id)
+            .ok_or("The selected carriage no longer exists.")?;
+        let layers = match target.slot {
+            "body" => &mut carriage.body_models,
+            "bogie1" => &mut carriage.bogie_1_models,
+            "bogie2" => &mut carriage.bogie_2_models,
+            _ => return Err("Choose a valid carriage model slot.".into()),
+        };
+        let replace_index = target.replace_layer_id.map(|id| {
+            layers.iter().position(|layer| layer.id == id).ok_or("modelLayerMissing")
+        }).transpose()?;
+        let mut asset = load_asset(container)?;
+        let document = read_model_document(container, &asset)?;
+        enrich_model_asset(container, &mut asset, &document)?;
+        let layer_id = if let Some(index) = replace_index {
+            let layer = &mut layers[index];
+            replace_layer_asset(layer, &asset, &document.materials);
+            if target.slot != "body" { layer.door_animations.clear(); }
+            layer.id.clone()
+        } else {
+            let layer = new_model_layer(&asset);
+            let id = layer.id.clone();
+            layers.push(layer);
+            id
+        };
+        write_train_and_references(container, index, &train, &previous)?;
+        Ok((asset, document.materials, layer_id))
+    })?;
+    Ok(ModelImportResult { train, asset, materials, layer_id })
 }
 
 fn new_model_layer(asset: &AssetDefinition) -> ModelLayer {
@@ -714,18 +792,13 @@ fn import_model_asset(state: State<AppState>, path: String, dependency_overrides
 }
 
 #[tauri::command]
-fn attach_model_asset(state: State<AppState>, train_id: String, carriage_id: String, slot: String, asset_id: String, expected_revision: u64) -> Result<TrainDefinition, String> {
+fn attach_model_asset(state: State<AppState>, train_id: String, carriage_id: String, slot: String, asset_id: String, expected_revision: u64, replace_layer_id: Option<String>) -> Result<ModelImportResult, String> {
     let mut active = state.active.lock().map_err(|_| lock_error())?;
     let session = active.as_mut().ok_or("No project is open.")?;
-    let asset = read_asset(&mut session.container, &asset_id)?;
-    let index = entry_index::<TrainDefinition>(&session.container, &train_id)?;
-    let mut train = read_document::<TrainDefinition>(&mut session.container, index)?;
-    check_revision(&train, Some(expected_revision), RevisionCheck::Save)?;
-    let previous = train.clone();
-    attach_train_layer(&mut train, &carriage_id, &slot, &asset)?;
-    train.revision = next_revision(&train)?;
-    commit_edit(&mut session.container, |container| write_train_and_references(container, index, &train, &previous))?;
-    Ok(train)
+    let target = TrainModelTarget { train_id: &train_id, carriage_id: &carriage_id, slot: &slot, replace_layer_id: replace_layer_id.as_deref() };
+    edit_train_model(&mut session.container, target, Some(expected_revision), RevisionCheck::Save, |container| {
+        read_asset(container, &asset_id)
+    })
 }
 
 #[derive(Serialize)]
@@ -923,12 +996,26 @@ fn store_asset_thumbnail(state: State<AppState>, asset_id: String, bytes: Vec<u8
 fn get_model_asset(state: State<AppState>, asset_id: String) -> Result<AssetDefinition, String> {
     let mut active = state.active.lock().map_err(|_| lock_error())?; let session = active.as_mut().ok_or_else(|| "No project is open.".to_string())?;
     let mut asset = read_asset(&mut session.container, &asset_id)?;
-    asset.legacy_uv_correction = legacy_uv_correction(&mut session.container, &asset)?;
-    if needs_obj_groups(&asset) {
-        let source = session.container.read_blob(&asset.source_hash)?;
-        annotate_asset_obj_groups(&mut asset, &source);
+    if asset.source_format == domain::ModelFormat::Obj {
+        let document = read_model_document(&mut session.container, &asset)?;
+        enrich_model_asset(&mut session.container, &mut asset, &document)?;
     }
     Ok(asset)
+}
+
+fn read_model_document(container: &mut Container, asset: &AssetDefinition) -> Result<model::ModelDocument, String> {
+    rmp_serde::from_slice(&container.read_blob(&asset.document_hash)?).map_err(|e| e.to_string())
+}
+
+fn enrich_model_asset(container: &mut Container, asset: &mut AssetDefinition, document: &model::ModelDocument) -> Result<(), String> {
+    let inspect_uv = asset.source_format == domain::ModelFormat::Obj && !document.uv_origin_top_left;
+    asset.legacy_uv_correction = false;
+    if inspect_uv || needs_obj_groups(asset) {
+        let source = container.read_blob(&asset.source_hash)?;
+        asset.legacy_uv_correction = inspect_uv && model::is_metasequoia_obj(&source);
+        annotate_asset_obj_groups(asset, &source);
+    }
+    Ok(())
 }
 
 fn needs_obj_groups(asset: &AssetDefinition) -> bool {
@@ -940,13 +1027,6 @@ fn annotate_asset_obj_groups(asset: &mut AssetDefinition, source: &[u8]) {
     if needs_obj_groups(asset) {
         model::annotate_obj_groups(source, &mut asset.parts);
     }
-}
-
-fn legacy_uv_correction(container: &mut Container, asset: &AssetDefinition) -> Result<bool, String> {
-    if asset.source_format != domain::ModelFormat::Obj { return Ok(false); }
-    let document: model::ModelDocument = rmp_serde::from_slice(&container.read_blob(&asset.document_hash)?).map_err(|e| e.to_string())?;
-    if document.uv_origin_top_left { return Ok(false); }
-    Ok(model::is_metasequoia_obj(&container.read_blob(&asset.source_hash)?))
 }
 
 #[tauri::command]
@@ -1194,7 +1274,7 @@ pub fn run() {
             open_project,
             get_active_project,
             has_train_bbmodels,
-            create_eye_candy, get_eye_candy, update_eye_candy, delete_eye_candy, import_eye_candy_model,
+            create_eye_candy, get_eye_candy, update_eye_candy, delete_eye_candy, import_eye_candy_model, attach_eye_candy_model,
             create_rail, get_rail, update_rail, delete_rail, import_rail_model, import_default_rail_model,
             create_train,
             get_train,

@@ -502,6 +502,7 @@ function editPlacement<K extends keyof CarPlacementRule>(field: K, value: CarPla
 }
 function removeLayer(layer:ModelLayer){perform(()=>{for(const group of slotGroups.value){const index=group.layers.indexOf(layer);if(index>=0)group.layers.splice(index,1)}if(selectedLayerId.value===layer.id)selectedLayerId.value='';const car=carriage.value;if(car&&!hasModels(car)){if(thumbnails.value[car.id]){URL.revokeObjectURL(thumbnails.value[car.id]!);delete thumbnails.value[car.id]}car.thumbnailHash=undefined;car.thumbnailModelSignature=undefined}})}
 function addModel(slot:'body'|'bogie1'|'bogie2',replace?:ModelLayer){
+  if (importing.value) return
   operationPromise=addModelImpl(slot,replace).finally(()=>{operationPromise=undefined});return operationPromise
 }
 async function openAssetPicker(value:NonNullable<typeof picker.value>){
@@ -509,14 +510,14 @@ async function openAssetPicker(value:NonNullable<typeof picker.value>){
   try { await loadAssetChoices(value.kind) }
   catch(cause) { if(picker.value)emit('error',message(cause)) }
 }
-function applyAddedModel(slot:'body'|'bogie1'|'bogie2',asset:AssetDefinition,replace?:ModelLayer){
-  const group=slotGroups.value.find(item=>item.key===slot)!.layers;const added=group.at(-1)!
-  if (replace?.doorAnimations && slot === 'body') {
-    const existingParts = new Set(asset.parts.map(part => part.id))
-    added.doorAnimations = Object.fromEntries(Object.entries(replace.doorAnimations).filter(([id]) => existingParts.has(id)))
-  }
-  if(replace){const index=group.findIndex(item=>item.id===replace.id);added.id=replace.id;added.name=replace.name;added.visible=replace.visible;added.flipTextureV=replace.flipTextureV;added.transform=replace.transform;added.renderStage=replace.renderStage;const materialIds=new Set(asset.materials.map(item=>item.id));const partIds=new Set(asset.parts.map(item=>item.id));added.hiddenParts=(replace.hiddenParts||[]).filter(id=>partIds.has(id));added.partTransforms=Object.fromEntries(Object.entries(replace.partTransforms||{}).filter(([id])=>partIds.has(id)));added.partRenderStages=Object.fromEntries(Object.entries(replace.partRenderStages||{}).filter(([id])=>partIds.has(id)));added.materialBindings=replace.materialBindings.filter(item=>materialIds.has(item.materialId));added.partRules=Object.fromEntries(Object.entries(replace.partRules).filter(([id])=>partIds.has(id)));if(index>=0){group.pop();group.splice(index,1,added)}}
-  selectedLayerId.value=added.id
+function applyModelEdit(result: Awaited<ReturnType<typeof importModel>>, previousAssetId?: string) {
+  assets.value[result.asset.id] = result.asset
+  session.applyDocument(result.train)
+  selectModel(result.layerId)
+  session.record()
+  queueReplacedModel(previousAssetId, result.asset.id)
+  emit('changed', { ...props.entry, updatedAt: Date.now() })
+  emit('status', 'saved')
 }
 const replacedAssetCandidates=new Set<string>()
 function queueReplacedModel(previousId:string|undefined,nextId:string){if(previousId&&previousId!==nextId&&!previousId.startsWith('fixture-'))replacedAssetCandidates.add(previousId)}
@@ -526,28 +527,36 @@ async function pruneReplacedModel(previousId:string){
     if(old&&!old.references.length){await deleteAsset('model',previousId);delete assets.value[previousId]}
   }catch(cause){emit('error',message(cause))}
 }
-async function useAsset(id:string){
+function useAsset(id: string) {
+  if (importing.value) return
+  operationPromise = useAssetImpl(id).finally(() => { operationPromise = undefined })
+  return operationPromise
+}
+async function useAssetImpl(id:string){
   const target=picker.value;if(!target||!train.value)return
   picker.value=undefined;importing.value=true
   try{
     if(target.kind==='model'){
-      const asset=await getModelAsset(id);await flushEdits()
-      const updated=await attachModelAsset(props.projectPath,train.value.id,carriage.value!.id,target.slot,id,train.value.revision)
-      session.applyDocument(updated);assets.value[id]=asset
-      applyAddedModel(target.slot,asset,target.replace);await flushEdits();queueReplacedModel(target.replace?.assetId,id);emit('changed',{...props.entry,updatedAt:Date.now()})
+      const carriageId = carriage.value?.id
+      if (!carriageId) return
+      await flushEdits()
+      emit('status', 'saving')
+      const result = await attachModelAsset(props.projectPath, train.value.id, carriageId, target.slot, id, train.value.revision, target.replace?.id)
+      if (alive) applyModelEdit(result, target.replace?.assetId)
     }else{setTextureHash(target.materialId,target.channel,id);await flushEdits()}
   }catch(cause){emit('error',message(cause));emit('status','failed')}
   finally{importing.value=false}
 }
 async function addModelImpl(slot:'body'|'bogie1'|'bogie2',replace?:ModelLayer){
   if(!train.value||!carriage.value||importing.value)return
+  const carriageId = carriage.value.id
   importing.value=true
   try{
     const source=await chooseModelImport();if(!source)return
-    await flushEdits();const trainId=train.value.id;const carriageId=carriage.value.id
-    const result=await importModel(trainId,carriageId,slot,source.path,source.overrides,train.value.revision)
-    session.applyDocument(result.train);assets.value[result.asset.id]=result.asset
-    applyAddedModel(slot,result.asset,replace);await loadAssets();await flushEdits();queueReplacedModel(replace?.assetId,result.asset.id);emit('changed',{...props.entry,updatedAt:Date.now()})
+    await flushEdits()
+    emit('status', 'saving')
+    const result = await importModel(train.value.id, carriageId, slot, source.path, source.overrides, train.value.revision, replace?.id)
+    if (alive) applyModelEdit(result, replace?.assetId)
   }catch(cause){emit('error',message(cause));emit('status','failed')}finally{importing.value=false}
 }
 function replaceTexture(materialId:string,channel?:TextureChannel){operationPromise=replaceTextureImpl(materialId,channel).finally(()=>{operationPromise=undefined});return operationPromise}

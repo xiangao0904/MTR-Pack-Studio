@@ -3,6 +3,7 @@ import { open, save } from '@tauri-apps/plugin-dialog'
 import { t } from '../i18n'
 import { bindPreviewTextures, packMetallicRoughness } from './preview-glb'
 import type { DoorAnimation } from './door-preview'
+import { replaceBrowserModelLayer, replacementEyeCandyModel } from './eye-candy-model'
 
 export interface ProjectSummary { name: string; path: string; lastOpened: number }
 export interface ContentIdentity { id: string; kind: string }
@@ -196,11 +197,24 @@ export async function analyzeModelImport(path: string, dependencyOverrides: Reco
   return invoke<ImportAnalysis>('analyze_model_import', { path, dependencyOverrides })
 }
 
-export async function importModel(trainId: string, carriageId: string, slot: 'body' | 'bogie1' | 'bogie2', path: string, dependencyOverrides: Record<string, string> = {}, expectedRevision?: number): Promise<{ train: TrainDefinition; asset: AssetDefinition }> {
+interface TrainModelEdit { train: TrainDefinition; asset: AssetDefinition; layerId: string }
+type NativeModelEdit<T extends { asset: AssetDefinition }> = Omit<T, 'asset'> & {
+  asset: Omit<AssetDefinition, 'materials'>
+  materials: ModelMaterial[]
+}
+async function invokeTrainModelEdit(command: string, args: Record<string, unknown>): Promise<TrainModelEdit> {
+  try {
+    const { train, asset, materials, layerId } = await invoke<NativeModelEdit<TrainModelEdit>>(command, args)
+    return { train, asset: { ...asset, materials }, layerId }
+  } catch (cause) {
+    if (cause === 'modelLayerMissing') throw new Error(t('modelLayerMissing'))
+    throw cause
+  }
+}
+
+export async function importModel(trainId: string, carriageId: string, slot: 'body' | 'bogie1' | 'bogie2', path: string, dependencyOverrides: Record<string, string> = {}, expectedRevision?: number, replaceLayerId?: string): Promise<TrainModelEdit> {
   if (!inTauri()) throw new Error(t('desktopModelImport'))
-  const result = await invoke<{train: TrainDefinition; asset: AssetDefinition}>('import_model', { trainId, carriageId, slot, path, dependencyOverrides, expectedRevision })
-  result.asset.materials = await invoke<ModelMaterial[]>('get_model_materials', { assetId: result.asset.id })
-  return result
+  return invokeTrainModelEdit('import_model', { trainId, carriageId, slot, path, dependencyOverrides, expectedRevision, replaceLayerId })
 }
 
 export async function listAssets(path = browserActivePath): Promise<AssetCatalog> {
@@ -235,14 +249,24 @@ export async function importModelAsset(path: string, dependencyOverrides: Record
   return {...asset,materials:await invoke<ModelMaterial[]>('get_model_materials',{assetId:asset.id})}
 }
 
-export async function attachModelAsset(path: string, trainId: string, carriageId: string, slot: 'body'|'bogie1'|'bogie2', assetId: string, expectedRevision: number): Promise<TrainDefinition> {
-  if (inTauri()) return invoke<TrainDefinition>('attach_model_asset',{trainId,carriageId,slot,assetId,expectedRevision})
-  const train=await getTrain(path,trainId),carriage=train.carriages.find(item=>item.id===carriageId)
-  if(!carriage)throw new Error(t('noCarriage'))
-  const asset=await getModelAsset(assetId)
-  const layer:ModelLayer={id:crypto.randomUUID(),name:asset.name,assetId,flipTextureV:false,visible:true,materialBindings:[],partRules:{},renderStage:'EXTERIOR',partRenderStages:{}}
-  ;(slot==='body'?carriage.bodyModels:slot==='bogie1'?carriage.bogie1Models:carriage.bogie2Models).push(layer)
-  return updateTrain(path,train,expectedRevision)
+export async function attachModelAsset(path: string, trainId: string, carriageId: string, slot: 'body'|'bogie1'|'bogie2', assetId: string, expectedRevision: number, replaceLayerId?: string): Promise<TrainModelEdit> {
+  if (inTauri()) return invokeTrainModelEdit('attach_model_asset', { trainId, carriageId, slot, assetId, expectedRevision, replaceLayerId })
+  const train = await getTrain(path, trainId)
+  const carriage = train.carriages.find(item => item.id === carriageId)
+  if (!carriage) throw new Error(t('noCarriage'))
+  const asset = await getModelAsset(assetId)
+  const layers = slot === 'body' ? carriage.bodyModels : slot === 'bogie1' ? carriage.bogie1Models : carriage.bogie2Models
+  const index = layers.findIndex(layer => layer.id === replaceLayerId)
+  const previous = layers[index]
+  if (replaceLayerId && !previous) throw new Error(t('modelLayerMissing'))
+  const layer = replaceBrowserModelLayer(previous, asset)
+  if (slot !== 'body') layer.doorAnimations = undefined
+  if (previous) {
+    layers[index] = layer
+  } else {
+    layers.push(layer)
+  }
+  return { train: await updateTrain(path, train, expectedRevision), asset, layerId: layer.id }
 }
 
 export async function renameAsset(kind:'model'|'texture',id:string,name:string):Promise<void>{
@@ -516,9 +540,19 @@ export async function deleteEyeCandy(path: string, eyeCandyId: string): Promise<
   localStorage.setItem(dataKey(path), JSON.stringify(project))
   localStorage.removeItem(`${dataKey(path)}:eyeCandy:${eyeCandyId}`)
 }
-export async function importEyeCandyModel(eyeCandyId: string, path: string, dependencyOverrides: Record<string,string>, expectedRevision: number): Promise<{ eyeCandy: EyeCandyDefinition; asset: AssetDefinition }> {
+interface EyeCandyModelEdit { eyeCandy: EyeCandyDefinition; asset: AssetDefinition }
+async function invokeEyeCandyModelEdit(command: string, args: Record<string, unknown>): Promise<EyeCandyModelEdit> {
+  const { eyeCandy, asset, materials } = await invoke<NativeModelEdit<EyeCandyModelEdit>>(command, args)
+  return { eyeCandy, asset: { ...asset, materials } }
+}
+export async function importEyeCandyModel(eyeCandyId: string, path: string, dependencyOverrides: Record<string,string>, expectedRevision: number): Promise<EyeCandyModelEdit> {
   if (!inTauri()) throw new Error(t('desktopModelImport'))
-  const result = await invoke<{eyeCandy: EyeCandyDefinition; asset: AssetDefinition}>('import_eye_candy_model', { eyeCandyId, path, dependencyOverrides, expectedRevision })
-  result.asset = await getModelAsset(result.asset.id)
-  return result
+  return invokeEyeCandyModelEdit('import_eye_candy_model', { eyeCandyId, path, dependencyOverrides, expectedRevision })
+}
+export async function attachEyeCandyModel(path: string, eyeCandyId: string, assetId: string, expectedRevision: number): Promise<EyeCandyModelEdit> {
+  if (inTauri()) return invokeEyeCandyModelEdit('attach_eye_candy_model', { eyeCandyId, assetId, expectedRevision })
+  const eyeCandy = await getEyeCandy(path, eyeCandyId)
+  const asset = await getModelAsset(assetId)
+  eyeCandy.models = [replacementEyeCandyModel(eyeCandy, asset)]
+  return { eyeCandy: await updateEyeCandy(path, eyeCandy, expectedRevision), asset }
 }

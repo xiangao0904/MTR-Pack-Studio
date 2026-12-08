@@ -11,9 +11,8 @@ import { partSelectionIds, setModelVisibility, type VisibilityTarget } from '../
 import MaterialEditor from './MaterialEditor.vue'
 import ViewportModeControls from './ViewportModeControls.vue'
 import { defaultViewportSettings, type PreviewRenderMode } from '../lib/viewport-settings'
-import { replacementEyeCandyModel } from '../lib/eye-candy-model'
 import { useEditorSession, useModelSelection } from '../lib/editor-session'
-import { getEyeCandy, getModelAsset, importEyeCandyModel, updateEyeCandy, type AssetDefinition, type ContentEntry, type MaterialProperties, type ModelTransform, type EyeCandyDefinition, type TextureChannel, type ValidationIssue } from '../lib/projects'
+import { attachEyeCandyModel, getEyeCandy, getModelAsset, importEyeCandyModel, updateEyeCandy, type AssetDefinition, type ContentEntry, type MaterialProperties, type ModelTransform, type EyeCandyDefinition, type TextureChannel, type ValidationIssue } from '../lib/projects'
 import { chooseModelImport, chooseTextureImport, useAssetChoices } from '../lib/asset-workflow'
 import { setMaterialTexture } from '../lib/model-material'
 
@@ -118,13 +117,16 @@ function importModel() { perform(async()=>{
   emit('status','saving')
   const replacingLegacy=legacyModels.value
   const result=await importEyeCandyModel(eyeCandy.value.id,source.path,source.overrides,eyeCandy.value.revision)
+  applyModelEdit(result, replacingLegacy)
+}) }
+function applyModelEdit(result: Awaited<ReturnType<typeof importEyeCandyModel>>, replacingLegacy: boolean) {
   if(!alive)return
   session.applyDocument(result.eyeCandy);assets.value[result.asset.id]=result.asset
   selectedLayerId.value=result.eyeCandy.models[0]?.id||'';selectedPartId.value=''
   if(replacingLegacy)session.resetHistory()
   else session.record()
   emit('changed',{...props.entry,name:result.eyeCandy.name,updatedAt:Date.now()});emit('status','saved')
-}) }
+}
 function modify(action:()=>void) { perform(async()=>{action();await flushEdits()}) }
 function visibility(targets: VisibilityTarget[], visible: boolean) {
   if (legacyModels.value) return
@@ -141,11 +143,11 @@ function chooseModel(){perform(async()=>{if(await loadAssetChoices('model'))mode
 function attachModel(id:string){perform(async()=>{
   if(!eyeCandy.value)return
   const replacingLegacy=legacyModels.value
-  const value=await getModelAsset(id);assets.value[id]=value
-  const layer=replacementEyeCandyModel(eyeCandy.value,value)
-  eyeCandy.value.models=[layer];selectedLayerId.value=layer.id;selectedPartId.value='';modelPicker.value=false
-  await flushEdits()
-  if(replacingLegacy)session.resetHistory()
+  emit('status', 'saving')
+  const result = await attachEyeCandyModel(props.projectPath, eyeCandy.value.id, id, eyeCandy.value.revision)
+  if (!alive) return
+  modelPicker.value = false
+  applyModelEdit(result, replacingLegacy)
 })}
 async function back(){try{await flush();emit('back')}catch{/* Keep failed edits open. */}}
 async function focusIssue(issue:ValidationIssue){if(issue.layerId)selectedLayerId.value=issue.layerId;await nextTick();root.value?.querySelector<HTMLInputElement>(`[data-field="${CSS.escape(issue.field||'')}"]`)?.focus()}

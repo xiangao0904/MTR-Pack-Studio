@@ -46,6 +46,59 @@ fn shared_carriages_sync_both_directions_and_keep_local_placement() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn train_model_replacement_writes_one_revision_and_keeps_the_layer_position() {
+    let root = std::env::temp_dir().join(format!("mtr-replace-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("replace.mtrpack");
+    let mut container = Container::create(&path, "Replace").unwrap();
+    let mut train = TrainDefinition::new("Train", "train");
+    container.index.content.push(ContentEntry {
+        id: train.id.clone(), kind: "train".into(), name: train.name.clone(),
+        file: format!("content/trains/{}.json", train.id), updated_at: 0, resources: vec![],
+    });
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/studio-train");
+    let body = import_model_asset_into(&mut container, &fixtures.join("body.obj"), &BTreeMap::new()).unwrap();
+    let bogie = import_model_asset_into(&mut container, &fixtures.join("bogie.obj"), &BTreeMap::new()).unwrap();
+    let mut first = new_model_layer(&body);
+    first.name = "Named layer".into();
+    first.visible = false;
+    first.hidden_parts = vec![bogie.parts[0].id.clone(), "missing-part".into()];
+    first.part_rules.insert("missing-part".into(), Default::default());
+    let second = new_model_layer(&body);
+    train.carriages[0].body_models = vec![first.clone(), second.clone()];
+    write_document(&mut container, 0, &train).unwrap();
+    container.commit().unwrap();
+    let target = |replace_layer_id| TrainModelTarget {
+        train_id: &train.id, carriage_id: &train.carriages[0].id, slot: "body", replace_layer_id: Some(replace_layer_id),
+    };
+    assert!(import_model_into(&mut container, target("missing-layer"), fixtures.join("bogie.obj").to_str().unwrap(), &BTreeMap::new(), Some(train.revision)).is_err());
+    assert_eq!(read_document::<TrainDefinition>(&mut container, 0).unwrap(), train);
+
+    let result = edit_train_model(&mut container, target(&first.id), Some(train.revision), RevisionCheck::Save, |container| {
+        read_asset(container, &bogie.id)
+    }).unwrap();
+    assert_eq!(result.train.revision, train.revision + 1);
+    assert_eq!(result.layer_id, first.id);
+    let layers = &result.train.carriages[0].body_models;
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0].name, first.name);
+    assert!(!layers[0].visible);
+    assert_eq!(layers[0].asset_id, bogie.id);
+    assert_eq!(layers[0].hidden_parts, vec![bogie.parts[0].id.clone()]);
+    assert!(layers[0].part_rules.is_empty());
+    assert_eq!(layers[1], second);
+
+    let result = import_model_into(&mut container, target(&first.id), fixtures.join("body.obj").to_str().unwrap(), &BTreeMap::new(), Some(result.train.revision)).unwrap();
+    assert_eq!(result.train.revision, train.revision + 2);
+    assert_eq!(result.train.carriages[0].body_models[0].asset_id, body.id);
+    drop(container);
+    let mut reopened = Container::open(&path).unwrap();
+    assert_eq!(read_document::<TrainDefinition>(&mut reopened, 0).unwrap(), result.train);
+    drop(reopened);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn glb_json(bytes: &[u8]) -> serde_json::Value {
     let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     serde_json::from_slice(&bytes[20..20 + length]).unwrap()
@@ -148,11 +201,13 @@ fn existing_metasequoia_assets_get_uv_correction_without_reimport() {
     let source_hash=container.put_blob(b"# Created by Metasequoia\nv 0 0 0\n","model/obj").unwrap();
     let document=model::ModelDocument {parts:vec![],materials:vec![],warnings:vec![],uv_origin_top_left:false};
     let document_hash=container.put_blob(&rmp_serde::to_vec_named(&document).unwrap(),"application/vnd.mtrpack.model+msgpack").unwrap();
-    let asset=AssetDefinition{id:"legacy".into(),name:"Legacy".into(),source_format:domain::ModelFormat::Obj,source_hash,document_hash,preview_hash:String::new(),dependencies:vec![],parts:vec![],warnings:vec![],legacy_uv_correction:false};
-    assert!(legacy_uv_correction(&mut container,&asset).unwrap());
+    let mut asset=AssetDefinition{id:"legacy".into(),name:"Legacy".into(),source_format:domain::ModelFormat::Obj,source_hash,document_hash,preview_hash:String::new(),dependencies:vec![],parts:vec![],warnings:vec![],legacy_uv_correction:false};
+    enrich_model_asset(&mut container, &mut asset, &document).unwrap();
+    assert!(asset.legacy_uv_correction);
     let mut current=document;current.uv_origin_top_left=true;
     let mut current_asset=asset.clone();current_asset.document_hash=container.put_blob(&rmp_serde::to_vec_named(&current).unwrap(),"application/vnd.mtrpack.model+msgpack").unwrap();
-    assert!(!legacy_uv_correction(&mut container,&current_asset).unwrap());
+    enrich_model_asset(&mut container, &mut current_asset, &current).unwrap();
+    assert!(!current_asset.legacy_uv_correction);
     drop(container);fs::remove_dir_all(root).unwrap();
 }
 
@@ -166,7 +221,7 @@ fn pbr_import_bindings_and_images_survive_reopen_and_glb_conversion() {
     let source=root.join("body.obj");fs::write(&source,"mtllib body.mtl\no shell\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl paint\nf 1/1 2/2 3/3\n").unwrap();
     let path=root.join("pbr.mtrpack");let mut container=Container::create(&path,"PBR").unwrap();let train=TrainDefinition::new("Train","train");
     container.index.content.push(ContentEntry{id:train.id.clone(),kind:"train".into(),name:train.name.clone(),file:"train.json".into(),updated_at:0,resources:vec![]});write_document(&mut container,0,&train).unwrap();container.commit().unwrap();
-    let imported=import_model_into(&mut container,&train.id,&train.carriages[0].id,"body",source.to_str().unwrap(),&BTreeMap::new(),Some(train.revision)).unwrap();
+    let imported=import_model_into(&mut container, TrainModelTarget { train_id: &train.id, carriage_id: &train.carriages[0].id, slot: "body", replace_layer_id: None },source.to_str().unwrap(),&BTreeMap::new(),Some(train.revision)).unwrap();
     let original=asset_preview(&mut container,&imported.asset,&[]).unwrap();let json=glb_json(&original);let material=&json["materials"][0];
     assert_eq!(material["alphaMode"],"BLEND");assert!((material["pbrMetallicRoughness"]["roughnessFactor"].as_f64().unwrap()-0.3).abs()<1e-6);
     for key in ["normalTexture","emissiveTexture","occlusionTexture"] {assert!(material[key]["index"].is_number());}
@@ -236,7 +291,7 @@ fn textured_import_reopens_and_replacement_is_independent() {
     fs::write(root.join("body.mtl"), "newmtl paint\nKd 1 1 1\nmap_Kd paint.png\n").unwrap();
     let model = root.join("body.obj");
     fs::write(&model, "mtllib body.mtl\no shell\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl paint\nf 1/1 2/2 3/3\n").unwrap();
-    let imported = import_model_into(&mut container, &train.id, &train.carriages[0].id, "body", model.to_str().unwrap(), &BTreeMap::new(), Some(train.revision)).unwrap();
+    let imported = import_model_into(&mut container, TrainModelTarget { train_id: &train.id, carriage_id: &train.carriages[0].id, slot: "body", replace_layer_id: None }, model.to_str().unwrap(), &BTreeMap::new(), Some(train.revision)).unwrap();
     let asset = imported.asset;
     let preview = container.read_blob(&asset.preview_hash).unwrap();
     let glb = glb_json(&preview);
@@ -260,7 +315,7 @@ fn textured_import_reopens_and_replacement_is_independent() {
     // Missing dependencies and invalid slots must not mutate the active index.
     fs::remove_file(root.join("paint.png")).unwrap();
     let before = serde_json::to_value(&reopened.index).unwrap();
-    assert!(import_model_into(&mut reopened,&train.id,&train.carriages[0].id,"body",model.to_str().unwrap(),&BTreeMap::new(),Some(train.revision)).is_err());
+    assert!(import_model_into(&mut reopened, TrainModelTarget { train_id: &train.id, carriage_id: &train.carriages[0].id, slot: "body", replace_layer_id: None },model.to_str().unwrap(),&BTreeMap::new(),Some(train.revision)).is_err());
     assert_eq!(serde_json::to_value(&reopened.index).unwrap(),before);
     drop(reopened); fs::remove_dir_all(root).unwrap();
 }
@@ -303,7 +358,7 @@ fn authored_train_round_trips_and_exports_all_three_formats() {
     container.index.content.push(ContentEntry{id:train.id.clone(),kind:"train".into(),name:train.name.clone(),file:"train.json".into(),updated_at:0,resources:vec![]});
     write_document(&mut container,0,&train).unwrap();container.commit().unwrap();
     for (slot,file) in [("body","body.obj"),("bogie1","bogie.obj"),("bogie2","bogie.obj")] {
-        train=import_model_into(&mut container,&train.id,&train.carriages[0].id,slot,fixtures.join(file).to_str().unwrap(),&BTreeMap::new(),Some(train.revision)).unwrap().train;
+        train=import_model_into(&mut container, TrainModelTarget { train_id: &train.id, carriage_id: &train.carriages[0].id, slot: slot, replace_layer_id: None },fixtures.join(file).to_str().unwrap(),&BTreeMap::new(),Some(train.revision)).unwrap().train;
     }
     let bogie_one=read_asset(&mut container,&train.carriages[0].bogie_1_models[0].asset_id).unwrap();
     let bogie_two=read_asset(&mut container,&train.carriages[0].bogie_2_models[0].asset_id).unwrap();
@@ -518,11 +573,11 @@ fn blockbench_train_import_reopens_and_exports_with_eye_candy_in_both_targets() 
     let id=train.id.clone();let car=train.carriages[0].id.clone();
     container.index.content.push(ContentEntry {id:id.clone(),kind:"train".into(),name:train.name.clone(),file:format!("content/trains/{id}.json"),updated_at:0,resources:vec![]});write_document(&mut container,0,&train).unwrap();container.commit().unwrap();
     let source=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mtr4-4.0.5/bogie_1.bbmodel");
-    let result=import_model_into(&mut container,&id,&car,"body",&source.to_string_lossy(),&BTreeMap::new(),Some(1)).unwrap();
+    let result=import_model_into(&mut container, TrainModelTarget { train_id: &id, carriage_id: &car, slot: "body", replace_layer_id: None },&source.to_string_lossy(),&BTreeMap::new(),Some(1)).unwrap();
     assert_eq!(result.asset.source_format,domain::ModelFormat::Bbmodel);assert_eq!(container.read_blob(&result.asset.source_hash).unwrap(),fs::read(&source).unwrap());
     assert_eq!(glb_json(&asset_preview(&mut container,&result.asset,&[]).unwrap())["images"].as_array().unwrap().len(),1);
-    import_model_into(&mut container,&id,&car,"bogie1",&source.to_string_lossy(),&BTreeMap::new(),Some(2)).unwrap();
-    let result=import_model_into(&mut container,&id,&car,"bogie2",&source.to_string_lossy(),&BTreeMap::new(),Some(3)).unwrap();train=result.train;
+    import_model_into(&mut container, TrainModelTarget { train_id: &id, carriage_id: &car, slot: "bogie1", replace_layer_id: None },&source.to_string_lossy(),&BTreeMap::new(),Some(2)).unwrap();
+    let result=import_model_into(&mut container, TrainModelTarget { train_id: &id, carriage_id: &car, slot: "bogie2", replace_layer_id: None },&source.to_string_lossy(),&BTreeMap::new(),Some(3)).unwrap();train=result.train;
     assert_eq!(asset_catalog(&mut container).unwrap().models[0].references.len(),3);
     let entry=create_eye_candy_into(&mut container,"Station Prop","station_prop").unwrap();
     let prop_source=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/studio-train/body.obj");
