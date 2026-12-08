@@ -14,9 +14,27 @@ export interface PreviewLayer {
   hiddenParts: string[]
   bindings: MaterialBinding[]
   transform?: ModelTransform
+  modelOffset?: ModelTransform['translation']
   partTransforms?: Record<string, ModelTransform>
   renderStage?: RenderStage
   partRenderStages?: Record<string, RenderStage>
+}
+
+export interface PreviewPoseInput {
+  transform?: ModelTransform
+  modelOffset?: ModelTransform['translation']
+  partTransforms?: Record<string, ModelTransform>
+}
+
+export interface ModelPose {
+  translation: ModelTransform['translation']
+  scale: ModelTransform['scale']
+  rotation: [ModelTransform['rotation'], ModelTransform['rotation'], ModelTransform['rotation']]
+}
+
+export interface PreviewPose {
+  layer: ModelPose
+  parts: Record<string, ModelPose>
 }
 
 interface LayerInstance {

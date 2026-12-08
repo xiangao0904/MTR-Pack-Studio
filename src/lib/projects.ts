@@ -4,6 +4,7 @@ import { t } from '../i18n'
 import { bindPreviewTextures, packMetallicRoughness } from './preview-glb'
 import type { DoorAnimation } from './door-preview'
 import { replaceBrowserModelLayer, replacementEyeCandyModel } from './eye-candy-model'
+import type { PreviewPose, PreviewPoseInput } from './preview-layer'
 
 export interface ProjectSummary { name: string; path: string; lastOpened: number }
 export interface ContentIdentity { id: string; kind: string }
@@ -37,7 +38,31 @@ export interface ExportReport { path: string; fileCount: number; warnings: Valid
 
 let browserActivePath = ''
 const recentKey = 'mtr-pack-studio:recent-projects'
-const inTauri = () => '__TAURI_INTERNALS__' in window
+export const inTauri = () => '__TAURI_INTERNALS__' in window
+
+export interface LegacyTrainPreviewRequest {
+  length: number
+  count: number
+  carriages: { id: string; placement: CarPlacementRule; layers: Pick<ModelLayer, 'id' | 'assetId' | 'partRules'>[] }[]
+  assetParts: Record<string, string[]>
+}
+export interface LegacyTrainSlot {
+  index: number
+  z: number
+  carriages: { id: string; hiddenByLayer: Record<string, string[]> }[]
+}
+export async function getLegacyTrainSlots(request: LegacyTrainPreviewRequest): Promise<LegacyTrainSlot[]> {
+  const bytes = await invoke<ArrayBuffer>('legacy_train_slots', { ...request })
+  return JSON.parse(new TextDecoder().decode(bytes))
+}
+export async function resolvePreviewPoses(layers: PreviewPoseInput[]): Promise<PreviewPose[]> {
+  try {
+    return await invoke<PreviewPose[]>('resolve_preview_poses', { layers })
+  } catch (cause) {
+    if (cause === 'previewModelTransformInvalid') throw new Error(t('previewModelTransformInvalid'))
+    throw cause
+  }
+}
 const dataKey = (path: string) => `mtr-pack-studio:project:${path}`
 const browserTextureKey = (path:string) => `${dataKey(path)}:textures`
 const browserThumbnailKey = (path:string) => `${dataKey(path)}:asset-thumbnails`
@@ -292,7 +317,7 @@ export async function getModelAsset(assetId: string): Promise<AssetDefinition> {
   const [asset, materials] = await Promise.all([invoke<AssetDefinition>('get_model_asset', { assetId }), invoke<ModelMaterial[]>('get_model_materials', { assetId })]); return { ...asset, materials }
 }
 
-export async function getModelPreview(assetId: string, materialBindings: MaterialBinding[] = []): Promise<ArrayBuffer> {
+export async function getModelPreview(assetId: string, materialBindings: MaterialBinding[] = [], flipTextureV = false): Promise<ArrayBuffer> {
   if (!inTauri()) {
     await getModelAsset(assetId); const name = 'default-rail'
     const source = await (await fetch(`/fixtures/${name}.glb`)).arrayBuffer()
@@ -310,7 +335,7 @@ export async function getModelPreview(assetId: string, materialBindings: Materia
     return bindPreviewTextures(source, replacements, materialBindings)
 
   }
-  return invoke<ArrayBuffer>('get_model_preview', { assetId, materialBindings })
+  return invoke<ArrayBuffer>('get_model_preview', { assetId, materialBindings, flipTextureV })
 }
 
 export async function updateProjectSettings(path: string, namespace: string, description: string): Promise<ProjectData> {

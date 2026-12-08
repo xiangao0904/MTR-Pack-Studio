@@ -375,16 +375,19 @@ fn parse_mqo(path: &Path, overrides: &BTreeMap<String, String>) -> Result<ModelD
 }
 
 #[cfg(test)]
-pub fn to_glb(document: &ModelDocument) -> Result<Vec<u8>, String> { to_glb_with_textures(document, &BTreeMap::new()) }
+#[cfg(test)]
+pub fn to_glb(document: &ModelDocument) -> Result<Vec<u8>, String> {
+    to_glb_with_uv_orientation(document, &BTreeMap::new(), document.default_flip_v())
+}
 
-pub fn to_glb_with_textures(document: &ModelDocument, image_bytes: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+pub(crate) fn to_glb_with_uv_orientation(document: &ModelDocument, image_bytes: &BTreeMap<String, Vec<u8>>, flip_v: bool) -> Result<Vec<u8>, String> {
     validate_document(document)?;
     let mut binary = Vec::new(); let mut views = Vec::new(); let mut accessors = Vec::new(); let mut meshes = Vec::new(); let mut nodes = Vec::new();
     for (index, part) in document.parts.iter().enumerate() {
         let position_view = append_f32_vec3(&mut binary, &part.positions, &mut views); let (min, max) = bounds(&part.positions);
         let position_accessor = accessors.len(); accessors.push(serde_json::json!({"bufferView":position_view,"componentType":5126,"count":part.positions.len(),"type":"VEC3","min":min,"max":max}));
         let normal_accessor = if part.normals.len() == part.positions.len() { let view = append_f32_vec3(&mut binary, &part.normals, &mut views); let value=accessors.len(); accessors.push(serde_json::json!({"bufferView":view,"componentType":5126,"count":part.normals.len(),"type":"VEC3"})); Some(value) } else { None };
-        let uv_accessor = if part.texcoords.len() == part.positions.len() { let preview_uv: Vec<_> = part.texcoords.iter().map(|uv| [uv[0], if document.default_flip_v() { 1.0 - uv[1] } else { uv[1] }]).collect(); let view=append_f32_vec2(&mut binary,&preview_uv,&mut views); let value=accessors.len(); accessors.push(serde_json::json!({"bufferView":view,"componentType":5126,"count":part.texcoords.len(),"type":"VEC2"})); Some(value) } else { None };
+        let uv_accessor = if part.texcoords.len() == part.positions.len() { let preview_uv: Vec<_> = part.texcoords.iter().map(|uv| [uv[0], if flip_v { 1.0 - uv[1] } else { uv[1] }]).collect(); let view=append_f32_vec2(&mut binary,&preview_uv,&mut views); let value=accessors.len(); accessors.push(serde_json::json!({"bufferView":view,"componentType":5126,"count":part.texcoords.len(),"type":"VEC2"})); Some(value) } else { None };
         let index_view = append_u32(&mut binary, &part.indices, &mut views); let index_accessor=accessors.len(); accessors.push(serde_json::json!({"bufferView":index_view,"componentType":5125,"count":part.indices.len(),"type":"SCALAR"}));
         let mut attributes=serde_json::Map::new(); attributes.insert("POSITION".into(), position_accessor.into()); if let Some(v)=normal_accessor { attributes.insert("NORMAL".into(),v.into()); } if let Some(v)=uv_accessor { attributes.insert("TEXCOORD_0".into(),v.into()); }
         let mut primitive=serde_json::Map::new(); primitive.insert("attributes".into(),attributes.into()); primitive.insert("indices".into(),index_accessor.into()); if let Some(material)=part.material.filter(|v| *v<document.materials.len()){primitive.insert("material".into(),material.into());}

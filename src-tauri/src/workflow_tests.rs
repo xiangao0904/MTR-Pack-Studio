@@ -171,8 +171,9 @@ fn metasequoia_obj_uvs_keep_their_top_left_origin_in_preview() {
     let root=std::env::temp_dir().join(format!("mtr-uv-origin-{}",Uuid::new_v4()));fs::create_dir_all(&root).unwrap();
     let path=root.join("model.obj");
     let geometry="v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0.25 0.1\nvt 0.75 0.1\nvt 0.25 0.9\nf 1/1 2/2 3/3\n";
-    let preview_v=|document:&model::ModelDocument| {
-        let glb=model::to_glb(document).unwrap();let json=glb_json(&glb);
+    let preview_v=|document:&model::ModelDocument, flip_texture_v: bool| {
+        let glb=model::to_glb_with_uv_orientation(document, &BTreeMap::new(), document.flip_v(flip_texture_v)).unwrap();
+        let json=glb_json(&glb);
         let accessor=json["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize;
         let view=json["accessors"][accessor]["bufferView"].as_u64().unwrap() as usize;
         let offset=json["bufferViews"][view]["byteOffset"].as_u64().unwrap() as usize;
@@ -182,12 +183,14 @@ fn metasequoia_obj_uvs_keep_their_top_left_origin_in_preview() {
     fs::write(&path,format!("# Created by Metasequoia\n{geometry}")).unwrap();
     let top_left=model::parse(&path,&BTreeMap::new()).unwrap();
     assert!(top_left.uv_origin_top_left);
-    assert!((preview_v(&top_left)-0.1).abs()<1e-6);
+    assert!((preview_v(&top_left, false)-0.1).abs()<1e-6);
+    assert!((preview_v(&top_left, true)-0.9).abs()<1e-6);
     assert!(!top_left.flip_v(false));assert!(top_left.flip_v(true));
     fs::write(&path,geometry).unwrap();
     let conventional=model::parse(&path,&BTreeMap::new()).unwrap();
     assert!(!conventional.uv_origin_top_left);
-    assert!((preview_v(&conventional)-0.9).abs()<1e-6);
+    assert!((preview_v(&conventional, false)-0.9).abs()<1e-6);
+    assert!((preview_v(&conventional, true)-0.1).abs()<1e-6);
     assert!(conventional.flip_v(false));assert!(!conventional.flip_v(true));
     let mut legacy=serde_json::to_value(&conventional).unwrap();legacy.as_object_mut().unwrap().remove("uvOriginTopLeft");
     assert!(!serde_json::from_value::<model::ModelDocument>(legacy).unwrap().uv_origin_top_left);
@@ -204,6 +207,9 @@ fn existing_metasequoia_assets_get_uv_correction_without_reimport() {
     let mut asset=AssetDefinition{id:"legacy".into(),name:"Legacy".into(),source_format:domain::ModelFormat::Obj,source_hash,document_hash,preview_hash:String::new(),dependencies:vec![],parts:vec![],warnings:vec![],legacy_uv_correction:false};
     enrich_model_asset(&mut container, &mut asset, &document).unwrap();
     assert!(asset.legacy_uv_correction);
+    let mut preview_document = read_model_document(&mut container, &asset).unwrap();
+    assert!(resolve_model_uv_origin(&mut container, &asset, &mut preview_document).unwrap());
+    assert!(!preview_document.flip_v(false));
     let mut current=document;current.uv_origin_top_left=true;
     let mut current_asset=asset.clone();current_asset.document_hash=container.put_blob(&rmp_serde::to_vec_named(&current).unwrap(),"application/vnd.mtrpack.model+msgpack").unwrap();
     enrich_model_asset(&mut container, &mut current_asset, &current).unwrap();

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, BoxSelect, ChevronDown, ChevronRight, Copy, Eye, EyeOff, FileBox, Grid3X3, Link2, Maximize, Plus, RotateCcw, Search, Trash2, Upload, Undo2, Redo2, TrainTrack } from '@lucide/vue'
 import { toPreviewLayer } from '../lib/preview-layer'
 import EditorWorkspace from './EditorWorkspace.vue'
 import LoadingProgress from './LoadingProgress.vue'
 const ModelViewport = defineAsyncComponent(() => import('./ModelViewport.vue'))
 import MaterialEditor from './MaterialEditor.vue'
-import type { MaterialProperties, ModelTransform, RenderStage, TextureChannel } from '../lib/projects'
+import type { MaterialProperties, RenderStage, TextureChannel } from '../lib/projects'
 import ModelHierarchy from './ModelHierarchy.vue'
 import { partSelectionIds, setModelVisibility, type VisibilityTarget } from '../lib/model-tree'
 import ViewportModeControls from './ViewportModeControls.vue'
@@ -17,7 +17,13 @@ import { loadViewportPreferences, type PreviewRenderMode } from '../lib/viewport
 import { trainHistorySnapshot } from '../lib/editor-history'
 import { useEditorSession, useModelSelection } from '../lib/editor-session'
 import { t } from '../i18n'
-import { getProject, getRail, type RailDefinition, attachModelAsset, deleteAsset, listAssets, storeImageBytes, getImageAsset, getModelAsset, getTrain, importModel, updateTrain, type AssetDefinition, type CarPlacementRule, type CarriageDefinition, type ContentEntry, type ModelLayer, type TrainDefinition, type ValidationIssue } from '../lib/projects'
+import {
+  attachModelAsset, deleteAsset, getImageAsset, getLegacyTrainSlots, getModelAsset,
+  getProject, getRail, getTrain, importModel, inTauri, listAssets, storeImageBytes, updateTrain,
+  type AssetDefinition, type CarPlacementRule, type CarriageDefinition, type ContentEntry,
+  type LegacyTrainPreviewRequest, type LegacyTrainSlot, type ModelLayer, type RailDefinition,
+  type TrainDefinition, type ValidationIssue,
+} from '../lib/projects'
 import { chooseModelImport, chooseTextureImport, useAssetChoices } from '../lib/asset-workflow'
 import { setMaterialTexture } from '../lib/model-material'
 import { arrangeConsist, arrangeLegacyConsist, matchesPlacement } from '../lib/train-preview'
@@ -174,17 +180,6 @@ function updateModelOffset(axis: number, input: HTMLInputElement) {
   car.modelOffset = offset
 }
 
-function previewModelTransform(layer: ModelLayer, offset: CarriageDefinition['modelOffset']): ModelTransform | undefined {
-  if (!offset?.some(value => value !== 0)) return layer.transform
-  const [x, y, z] = layer.transform?.translation ?? [0, 0, 0]
-  return {
-    // Preview geometry is reflected along X. Model offsets follow the viewport axes.
-    translation: [x - offset[0], y + offset[1], z + offset[2]],
-    rotation: layer.transform?.rotation ?? [0, 0, 0],
-    scale: layer.transform?.scale ?? [1, 1, 1],
-  }
-}
-
 const layers = computed(() => carriage.value ? [...carriage.value.bodyModels, ...carriage.value.bogie1Models, ...carriage.value.bogie2Models] : [])
 const selectedLayer = computed(() => layers.value.find(item => item.id === selectedLayerId.value))
 const selectedAsset = computed(() => selectedLayer.value ? assets.value[selectedLayer.value.assetId] : undefined)
@@ -212,23 +207,74 @@ const thumbnailModelSignature = computed(() => carriage.value && layers.value.le
 const hasModels = (car:CarriageDefinition) => !!(car.bodyModels.length+car.bogie1Models.length+car.bogie2Models.length)
 const recommendedInstances = computed(() => train.value ? arrangeConsist(train.value) : [])
 const recommendedSelection = computed(() => recommendedInstances.value.find(item => item.index === selectedInstance.value))
+const nativePreview = inTauri()
+const nativeLegacySlots = shallowRef<LegacyTrainSlot[]>([])
+const legacyPreviewRequest = computed<LegacyTrainPreviewRequest | undefined>(() => {
+  const cars = train.value?.carriages
+  const first = cars?.[0]
+  if (!nativePreview || !legacyPreview.value || !cars || !first || !Number.isFinite(first.length)) return
+  const assetParts: Record<string, string[]> = Object.create(null)
+  const carriages = cars.map(car => ({
+    id: car.id,
+    placement: car.placement,
+    layers: [...car.bodyModels, ...car.bogie1Models, ...car.bogie2Models].map(({ id, assetId, partRules }) => {
+      assetParts[assetId] ??= assets.value[assetId]?.parts.map(part => part.id) ?? []
+      return { id, assetId, partRules }
+    }),
+  }))
+  return { length: first.length, count: legacyCount.value ?? defaultLegacyCount.value, carriages, assetParts }
+})
+let pendingLegacyPreview: Promise<void> | undefined
+watch(legacyPreviewRequest, (request, _, onCleanup) => {
+  if (!request) {
+    nativeLegacySlots.value = []
+    pendingLegacyPreview = undefined
+    return
+  }
+  let current = true
+  onCleanup(() => { current = false })
+  pendingLegacyPreview = getLegacyTrainSlots(request).then(slots => {
+    if (current) nativeLegacySlots.value = slots
+  }).catch(cause => {
+    if (current) emit('error', message(cause))
+  })
+}, { deep: true })
+
 const legacySlots = computed(() => {
   const cars = train.value?.carriages ?? []
   const first = cars[0]
   if (!first) return []
+  if (nativePreview) {
+    const byId = new Map(cars.map(car => [car.id, car]))
+    return nativeLegacySlots.value.map(slot => ({
+      index: slot.index, z: slot.z, length: first.length, width: first.width,
+      carriages: slot.carriages.flatMap(instance => {
+        const car = byId.get(instance.id)
+        return car ? [car] : []
+      }),
+      hiddenByCarriage: new Map(slot.carriages.map(instance => [instance.id, instance.hiddenByLayer])),
+    }))
+  }
   const count = legacyCount.value ?? defaultLegacyCount.value
   const rules = cars.map(car => {
     const partRules = [...car.bodyModels, ...car.bogie1Models, ...car.bogie2Models].flatMap(layer =>
       assets.value[layer.assetId]?.parts.map(part => layer.partRules[part.id] ?? car.placement) ?? [])
     return { carriage: car, rules: partRules.length ? partRules : [car.placement] }
   })
-  return arrangeLegacyConsist(first, count, rules)
+  return arrangeLegacyConsist(first, count, rules).map(slot => ({ ...slot, hiddenByCarriage: undefined }))
 })
 const activeLegacySlot = computed(() => legacySlots.value[legacySlotIndex.value] ?? legacySlots.value[0])
 const shownLegacySlots = computed(() => isWholeTrain.value ? legacySlots.value : activeLegacySlot.value ? [activeLegacySlot.value] : [])
-const previewInstances = computed(() => {
+const previewInstances = computed<{
+  carriage: CarriageDefinition
+  index: number
+  z: number
+  reversed: boolean
+  hiddenByLayer?: Record<string, string[]>
+}[]>(() => {
   if (legacyPreview.value) return shownLegacySlots.value.flatMap(slot => slot.carriages.map(car => ({
     carriage: car, index: slot.index, z: isWholeTrain.value ? slot.z : 0, reversed: false,
+    hiddenByLayer: slot.hiddenByCarriage?.get(car.id),
   })))
   if (isWholeTrain.value) return recommendedInstances.value
   return carriage.value ? [{ carriage: carriage.value, index: 0, z: 0, reversed: false }] : []
@@ -244,9 +290,11 @@ const viewportAssets = computed(() => previewInstances.value.flatMap(instance =>
   ]
   return groups.flatMap(group => group.models.map(layer => {
     const asset = assets.value[layer.assetId]
-    const hiddenByPlacement = legacyPreview.value
-      ? asset?.parts.filter(part => !matchesPlacement(layer.partRules[part.id] || car.placement, position, count)).map(part => part.id)
-      : undefined
+    const hiddenByPlacement = nativePreview
+      ? instance.hiddenByLayer?.[layer.id]
+      : legacyPreview.value
+        ? asset?.parts.filter(part => !matchesPlacement(layer.partRules[part.id] || car.placement, position, count)).map(part => part.id)
+        : undefined
     const preview = toPreviewLayer(layer, {
       key: `${instance.index}:${layer.id}`,
       carriageId: car.id,
@@ -255,7 +303,7 @@ const viewportAssets = computed(() => previewInstances.value.flatMap(instance =>
       bogieOffset: group.offset,
       hiddenByPlacement,
     }, asset)
-    return { ...preview, transform: previewModelTransform(layer, car.modelOffset) }
+    return { ...preview, modelOffset: car.modelOffset }
   }))
 }))
 const viewportGuides = computed(() => legacyPreview.value
@@ -610,16 +658,22 @@ async function changeConsistProfile(profile: typeof consistProfile.value) {
   if (profile === consistProfile.value) return
   consistProfile.value = profile
   clearSelection()
+  await nextTick()
+  await pendingLegacyPreview
+  if (!alive || profile !== consistProfile.value) return
   if (legacyPreview.value && activeLegacySlot.value) selectLegacySlot(activeLegacySlot.value.index, false)
   if (!legacyPreview.value && recommendedSelection.value) selectedCarriageId.value = recommendedSelection.value.carriage.id
   await nextTick()
   fitPreview()
 }
-function updateLegacyCount(input: HTMLInputElement) {
+async function updateLegacyCount(input: HTMLInputElement) {
   const count = input.valueAsNumber
   legacyCount.value = Number.isFinite(count) ? Math.max(1, Math.min(64, Math.round(count))) : undefined
   input.value = String(legacyCount.value ?? defaultLegacyCount.value)
-  legacySlotIndex.value = Math.min(legacySlotIndex.value, legacySlots.value.length - 1)
+  await nextTick()
+  await pendingLegacyPreview
+  if (!alive || !legacyPreview.value) return
+  legacySlotIndex.value = Math.max(0, Math.min(legacySlotIndex.value, legacySlots.value.length - 1))
   if (activeLegacySlot.value) selectLegacySlot(activeLegacySlot.value.index, false)
   void nextTick(fitPreview)
 }

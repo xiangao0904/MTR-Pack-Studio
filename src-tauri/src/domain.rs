@@ -255,50 +255,6 @@ pub struct CarPlacementRule {
 #[serde(rename_all = "camelCase")]
 pub enum PlacementPreset { #[default] All, First, Last, Odd, Even, Every, Custom }
 
-impl CarPlacementRule {
-    pub fn expressions(&self) -> Result<(String, String), String> {
-        Ok(match self.preset {
-            PlacementPreset::All => (String::new(), String::new()),
-            PlacementPreset::First => ("1".into(), "%1".into()),
-            PlacementPreset::Last => ("-1".into(), "%1".into()),
-            PlacementPreset::Odd => ("%2+1".into(), "%1".into()),
-            PlacementPreset::Even => ("%2".into(), "%1".into()),
-            PlacementPreset::Every => {
-                let every = self.every.filter(|value| *value > 0 && *value <= i32::MAX as u32).ok_or_else(|| "Every placement requires a positive interval.".to_string())?;
-                let additional = (-(self.offset as i64)).rem_euclid(every as i64);
-                let offset = if additional == 0 { String::new() } else { format!("+{additional}") };
-                (format!("%{every}{offset}"), "%1".into())
-            }
-            PlacementPreset::Custom => {
-                (normalize_filter(&self.whitelist)?, normalize_filter(&self.blacklist)?)
-            }
-        })
-    }
-}
-
-// MTR uses match strengths: exact position (3), periodic match (2), no match (0).
-// A part is hidden only if the blacklist strength is greater; equal matches remain visible.
-fn normalize_filter(filter: &str) -> Result<String, String> {
-    let mut normalized = Vec::new();
-    for token in filter.split(',').map(str::trim).filter(|token| !token.is_empty()) {
-        let error = || format!("Invalid car placement expression: {token}");
-        if let Some(rest) = token.strip_prefix('%') {
-            let split_at = rest.char_indices().skip(1).find(|(_, c)| matches!(c, '+' | '-')).map(|(index, _)| index);
-            let (divisor, suffix) = split_at.map_or((rest, ""), |index| (&rest[..index], &rest[index..]));
-            let every = divisor.parse::<i32>().ok().filter(|n| *n > 0).ok_or_else(error)?;
-            if suffix == "+" || suffix == "-" { return Err(error()); }
-            let suffix = suffix.strip_prefix('+').unwrap_or(suffix);
-            let additional = if suffix.is_empty() { 0 } else { suffix.parse::<i32>().map_err(|_|error())? };
-            // Native parser splits on '+', so a negative offset is emitted as '+-N'.
-            normalized.push(if additional==0 { format!("%{every}") } else { format!("%{every}+{additional}") });
-        } else {
-            let position=token.parse::<i32>().ok().filter(|n|*n!=0).ok_or_else(error)?;
-            normalized.push(position.to_string());
-        }
-    }
-    Ok(normalized.join(","))
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewCarriage { pub carriage_id: String, #[serde(default)] pub reversed: bool }

@@ -655,8 +655,8 @@ pub fn translate_model(model: &mut Value, offset: [f32; 3]) -> Result<(), String
     if offset == [0.0; 3] {
         return Ok(());
     }
-    let [x, y, z] = offset;
-    let offset = [-x * 16.0, y * 16.0, -z * 16.0];
+    let [x, y, z] = crate::model_pose::carriage_translation(offset);
+    let offset = [x * 16.0, y * 16.0, -z * 16.0];
 
     fn translate_field(value: &mut Value, field: &str, offset: [f32; 3]) -> Result<(), String> {
         let original = vector(value, field, [0.0; 3])?;

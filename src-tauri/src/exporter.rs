@@ -72,12 +72,8 @@ fn load_asset(
         .ok_or_else(|| format!("Model asset {id} is missing."))?;
     let asset: AssetDefinition =
         serde_json::from_slice(&container.read_blob(&asset_hash)?).map_err(|e| e.to_string())?;
-    let mut document: ModelDocument =
-        rmp_serde::from_slice(&container.read_blob(&asset.document_hash)?)
-            .map_err(|e| e.to_string())?;
-    if !document.uv_origin_top_left && asset.source_format == crate::domain::ModelFormat::Obj {
-        document.uv_origin_top_left = crate::model::is_metasequoia_obj(&container.read_blob(&asset.source_hash)?);
-    }
+    let mut document = crate::read_model_document(container, &asset)?;
+    crate::resolve_model_uv_origin(container, &asset, &mut document)?;
     Ok((asset, document))
 }
 
@@ -1110,34 +1106,13 @@ fn export_base(train: &str, carriage: &str) -> String {
     format!("{train}_{carriage}_{}", &hash[..12])
 }
 
-// Three.js Euler XYZ uses Rx * Ry * Rz; vectors are therefore rotated Z, Y, X.
-fn rotate_vector(mut vector: [f32; 3], rotation: [f32; 3]) -> [f32; 3] {
-    let (s, c) = rotation[2].sin_cos();
-    vector = [
-        c * vector[0] - s * vector[1],
-        s * vector[0] + c * vector[1],
-        vector[2],
-    ];
-    let (s, c) = rotation[1].sin_cos();
-    vector = [
-        c * vector[0] + s * vector[2],
-        vector[1],
-        -s * vector[0] + c * vector[2],
-    ];
-    let (s, c) = rotation[0].sin_cos();
-    [
-        vector[0],
-        c * vector[1] - s * vector[2],
-        s * vector[1] + c * vector[2],
-    ]
-}
-
 fn translate_carriage_part(
     part: &mut ModelPart,
-    [x, y, z]: [f32; 3],
+    model_offset: [f32; 3],
     bogie_position: f32,
 ) -> Result<(), String> {
-    let offset = [-x, y, z + bogie_position];
+    let mut offset = crate::model_pose::carriage_translation(model_offset);
+    offset[2] += bogie_position;
     if offset == [0.0; 3] {
         return Ok(());
     }
@@ -1153,19 +1128,19 @@ fn translate_carriage_part(
 }
 
 fn transform_part(part: &mut ModelPart, transform: &ModelTransform) -> Result<(), String> {
-    transform.validate()?;
+    let pose = crate::model_pose::ModelPose::new(transform, [0.0; 3])?;
     for position in &mut part.positions {
-        let scaled = std::array::from_fn(|axis| position[axis] * transform.scale[axis]);
-        let rotated = rotate_vector(scaled, transform.rotation);
-        *position = std::array::from_fn(|axis| rotated[axis] + transform.translation[axis]);
+        let scaled = std::array::from_fn(|axis| position[axis] * pose.scale[axis]);
+        let rotated = pose.rotate(scaled);
+        *position = std::array::from_fn(|axis| rotated[axis] + pose.translation[axis]);
         if position.iter().any(|value| !value.is_finite()) {
             return Err("Model transform exceeds supported coordinate range.".into());
         }
     }
     // Inverse transpose of R*S is R*inverse(S). Positive scales preserve winding.
     for normal in &mut part.normals {
-        let inverse_scaled = std::array::from_fn(|axis| normal[axis] / transform.scale[axis]);
-        let rotated = rotate_vector(inverse_scaled, transform.rotation);
+        let inverse_scaled = std::array::from_fn(|axis| normal[axis] / pose.scale[axis]);
+        let rotated = pose.rotate(inverse_scaled);
         let length = rotated
             .iter()
             .map(|value| (*value as f64).powi(2))
@@ -2062,7 +2037,8 @@ mod tests {
         assert!((part.normals[0][0] + 2.0 / 5.0f32.sqrt()).abs() < 0.00001);
         assert!((part.normals[0][1] - 1.0 / 5.0f32.sqrt()).abs() < 0.00001);
         assert_eq!(part.indices, [0, 1, 2]);
-        let rotation = rotate_vector([1.0, 2.0, 3.0], [std::f32::consts::FRAC_PI_2; 3]);
+        let transform = ModelTransform { rotation: [std::f32::consts::FRAC_PI_2; 3], ..Default::default() };
+        let rotation = crate::model_pose::ModelPose::new(&transform, [0.0; 3]).unwrap().rotate([1.0, 2.0, 3.0]);
         for (actual, expected) in rotation.into_iter().zip([3.0, -2.0, 1.0]) {
             assert!((actual - expected).abs() < 0.00001);
         }

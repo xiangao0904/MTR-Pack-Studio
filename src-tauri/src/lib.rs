@@ -6,6 +6,9 @@ mod domain;
 mod model;
 mod bbmodel;
 mod exporter;
+mod placement;
+mod train_preview;
+mod model_pose;
 #[cfg(test)]
 mod workflow_tests;
 
@@ -302,6 +305,24 @@ fn get_active_project(state: State<AppState>) -> Result<Option<ProjectData>, Str
     Ok(active
         .as_ref()
         .map(|session| project_data(&session.container)))
+}
+
+#[tauri::command(async)]
+fn legacy_train_slots(
+    length: f64,
+    count: u32,
+    carriages: Vec<train_preview::LegacyCarriage>,
+    asset_parts: std::collections::BTreeMap<String, Vec<String>>,
+) -> Result<tauri::ipc::Response, String> {
+    let slots = train_preview::arrange_legacy_slots(length, count, &carriages, &asset_parts);
+    let bytes = serde_json::to_vec(&slots).map_err(|err| err.to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command(async)]
+fn resolve_preview_poses(layers: Vec<model_pose::PreviewPoseInput>) -> Result<Vec<model_pose::PreviewPose>, String> {
+    layers.into_iter().map(model_pose::resolve_preview_pose).collect::<Result<_, _>>()
+        .map_err(|_| "previewModelTransformInvalid".into())
 }
 
 fn create_eye_candy_into(container: &mut Container, name: &str, export_id: &str) -> Result<ContentEntry, String> {
@@ -1007,8 +1028,19 @@ fn read_model_document(container: &mut Container, asset: &AssetDefinition) -> Re
     rmp_serde::from_slice(&container.read_blob(&asset.document_hash)?).map_err(|e| e.to_string())
 }
 
+fn resolve_model_uv_origin(container: &mut Container, asset: &AssetDefinition, document: &mut model::ModelDocument) -> Result<bool, String> {
+    let corrected = needs_uv_origin_check(asset, document)
+        && model::is_metasequoia_obj(&container.read_blob(&asset.source_hash)?);
+    document.uv_origin_top_left |= corrected;
+    Ok(corrected)
+}
+
+fn needs_uv_origin_check(asset: &AssetDefinition, document: &model::ModelDocument) -> bool {
+    asset.source_format == domain::ModelFormat::Obj && !document.uv_origin_top_left
+}
+
 fn enrich_model_asset(container: &mut Container, asset: &mut AssetDefinition, document: &model::ModelDocument) -> Result<(), String> {
-    let inspect_uv = asset.source_format == domain::ModelFormat::Obj && !document.uv_origin_top_left;
+    let inspect_uv = needs_uv_origin_check(asset, document);
     asset.legacy_uv_correction = false;
     if inspect_uv || needs_obj_groups(asset) {
         let source = container.read_blob(&asset.source_hash)?;
@@ -1040,7 +1072,18 @@ fn has_train_bbmodels(state: State<AppState>) -> Result<bool, String> {
 }
 
 fn asset_preview(container: &mut Container, asset: &AssetDefinition, bindings: &[MaterialBinding]) -> Result<Vec<u8>, String> {
-    let mut document: model::ModelDocument = rmp_serde::from_slice(&container.read_blob(&asset.document_hash)?).map_err(|e| e.to_string())?;
+    let mut document = read_model_document(container, asset)?;
+    resolve_model_uv_origin(container, asset, &mut document)?;
+    render_asset_preview(container, asset, document, bindings, false)
+}
+
+fn render_asset_preview(
+    container: &mut Container,
+    asset: &AssetDefinition,
+    mut document: model::ModelDocument,
+    bindings: &[MaterialBinding],
+    flip_texture_v: bool,
+) -> Result<Vec<u8>, String> {
     let mut textures = std::collections::BTreeMap::new();
     let mut normalized = std::collections::BTreeMap::new();
     let dependency_hash = |texture: &str| -> Result<String,String> {
@@ -1062,7 +1105,7 @@ fn asset_preview(container: &mut Container, asset: &AssetDefinition, bindings: &
         if let Some(binding)=binding {maps.extend(binding.properties.maps.clone());material.properties.overlay(&binding.properties);}
         for (channel,hash) in maps {textures.insert(format!("{}:{}",material.id,channel.key()),normalized_texture(container,&hash,&mut normalized)?);}
     }
-    model::to_glb_with_textures(&document, &textures)
+    model::to_glb_with_uv_orientation(&document, &textures, document.flip_v(flip_texture_v))
 }
 
 fn normalized_texture(container: &mut Container, hash: &str, cache: &mut std::collections::BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
@@ -1073,17 +1116,25 @@ fn normalized_texture(container: &mut Container, hash: &str, cache: &mut std::co
 }
 
 #[tauri::command(async)]
-fn get_model_preview(state: State<AppState>, asset_id: String, material_bindings: Option<Vec<MaterialBinding>>) -> Result<tauri::ipc::Response, String> {
+fn get_model_preview(state: State<AppState>, asset_id: String, material_bindings: Option<Vec<MaterialBinding>>, flip_texture_v: Option<bool>) -> Result<tauri::ipc::Response, String> {
     let mut active = state.active.lock().map_err(|_| lock_error())?; let session = active.as_mut().ok_or("No project is open.")?;
     let asset = read_asset(&mut session.container, &asset_id)?;
     let bindings = material_bindings.unwrap_or_default();
-    let bytes = if bindings.is_empty() && !asset.preview_hash.is_empty() {
+    let flip_texture_v = flip_texture_v.unwrap_or(false);
+    let use_stored_preview = bindings.is_empty() && !flip_texture_v && !asset.preview_hash.is_empty();
+    let bytes = if use_stored_preview && asset.source_format != domain::ModelFormat::Obj {
         session.container.read_blob(&asset.preview_hash)?
     } else {
-        let key = format!("{}:{}:{}", asset.id, asset.document_hash, blake3::hash(&rmp_serde::to_vec_named(&bindings).map_err(|e| e.to_string())?).to_hex());
+        let key = format!("{}:{}:{flip_texture_v}:{}", asset.id, asset.document_hash, blake3::hash(&rmp_serde::to_vec_named(&bindings).map_err(|e| e.to_string())?).to_hex());
         if let Some(cached) = session.preview_cache.get(&key) { cached }
         else {
-            let generated = asset_preview(&mut session.container, &asset, &bindings)?;
+            let mut document = read_model_document(&mut session.container, &asset)?;
+            let corrected = resolve_model_uv_origin(&mut session.container, &asset, &mut document)?;
+            let generated = if use_stored_preview && !corrected {
+                session.container.read_blob(&asset.preview_hash)?
+            } else {
+                render_asset_preview(&mut session.container, &asset, document, &bindings, flip_texture_v)?
+            };
             session.preview_cache.insert(key, generated.clone());
             generated
         }
@@ -1273,6 +1324,8 @@ pub fn run() {
             create_project,
             open_project,
             get_active_project,
+            legacy_train_slots,
+            resolve_preview_poses,
             has_train_bbmodels,
             create_eye_candy, get_eye_candy, update_eye_candy, delete_eye_candy, import_eye_candy_model, attach_eye_candy_model,
             create_rail, get_rail, update_rail, delete_rail, import_rail_model, import_default_rail_model,

@@ -12,19 +12,20 @@ import { minecraftAtmosphere } from '../lib/minecraft-sky'
 import { defaultViewportSettings, normalizeViewportSettings } from '../lib/viewport-settings'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { getModelPreview, getModelAsset, type RailDefinition, type MaterialBinding, type MaterialProperties, type ModelTransform, type RenderStage } from '../lib/projects'
+import { getModelPreview, getModelAsset, inTauri, resolvePreviewPoses, type RailDefinition, type MaterialBinding, type MaterialProperties, type ModelTransform, type RenderStage } from '../lib/projects'
 import { t } from '../i18n'
 import { DEFAULT_LAB_F0, labSpecularFactor, MAX_LAB_DIELECTRIC } from '../lib/lab-pbr'
 import { needsThumbnail } from '../lib/thumbnail-refresh'
 import { PreviewModelCache } from '../lib/preview-model-cache'
 import type { DoorPreviewOffset } from '../lib/door-preview'
-import type { PreviewLayer } from '../lib/preview-layer'
+import type { ModelPose, PreviewLayer, PreviewPose, PreviewPoseInput } from '../lib/preview-layer'
 export type { PreviewLayer } from '../lib/preview-layer'
 
 export interface PreviewGuide { key: string; length: number; width: number; z: number; reversed: boolean }
 const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; showCarriageFootprint?: boolean; selectedPartIds?: string[]; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string; doorOffsets?: DoorPreviewOffset[] }>(), { builtInRailId: '', showCarriageFootprint: true, showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
 const emit = defineEmits<{ select: [selection: { partId: string; layerId: string; carriageId: string; instanceKey?: string }]; clearSelection: []; error: [message: string]; thumbnail: [carriageId: string, signature: string, bytes: Uint8Array]; progress: [completed: number, total: number]; ready: [] }>()
 const host = ref<HTMLDivElement>()
+const nativePreview = inTauri()
 const modeTransitionKey = ref(0)
 const orientationAxes = ref([{name:'X',color:'#ed777c',x:28,y:0},{name:'Y',color:'#87dca3',x:0,y:-28},{name:'Z',color:'#80b6f1',x:-20,y:18}])
 const lastOrientation = new THREE.Quaternion(0,0,0,0)
@@ -287,25 +288,27 @@ async function rebuild() {
     contentModels.set(group, models)
     loadingContent.add(group)
     let completed=0
-    const tasks = props.assets.map(async asset => {
+    const previewPoses = loadPreviewPoses(props.assets)
+    const tasks = props.assets.map(async (asset, index) => {
       const previewBindings=textureBindings(asset.bindings)
-      const cacheKey = JSON.stringify([asset.assetId, previewBindings])
+      const cacheKey = JSON.stringify([asset.assetId, previewBindings, nativePreview && asset.flipV])
       let source = models.get(cacheKey)
       if (!source) {
         source = parsedCache.acquire(cacheKey, async () => {
-          const bytes = await getModelPreview(asset.assetId, previewBindings)
+          const bytes = await getModelPreview(asset.assetId, previewBindings, asset.flipV)
           const { scene: model } = await new GLTFLoader().parseAsync(bytes, '')
           prepareMaterialTextures(model)
           return { model, bytes: Math.max(bytes.byteLength, previewBytes(model)) }
         })
         models.set(cacheKey, source)
       }
-      const parsed = await source.ready
+      const [parsed, poses] = await Promise.all([source.ready, previewPoses])
       if (disposed || version !== generation) return
+      const pose = poses[index]
       const model = parsed.clone(true)
       const instance = new THREE.Group(); instance.position.z = asset.z; instance.rotation.y = asset.reversed ? Math.PI : 0
       const offset = new THREE.Group(); offset.position.z = asset.bogieOffset
-      applyTransform(model, asset.transform)
+      applyTransform(model, pose?.layer, asset.transform, asset.modelOffset)
       model.userData.isLayerRoot = true
       model.visible = asset.visible
       // Imported documents use the pack's reflected X axis. Undo that reflection
@@ -318,12 +321,13 @@ async function rebuild() {
       model.traverse(object => {
         object.userData.instanceKey = asset.key; object.userData.layerId = asset.layerId; object.userData.carriageId = asset.carriageId
         if (object.userData.partId) {
-          applyTransform(object, asset.partTransforms?.[object.userData.partId])
+          const id = object.userData.partId
+          applyTransform(object, pose?.parts[id], asset.partTransforms?.[id])
           object.userData.assetId = asset.assetId
         }
         if (asset.hiddenParts.includes(object.userData.partId)) object.visible = false
         if (object instanceof THREE.Mesh) {
-          if (asset.flipV !== Boolean(asset.legacyUvCorrection)) {
+          if (!nativePreview && asset.flipV !== Boolean(asset.legacyUvCorrection)) {
             const source = object.geometry
             const existing = flipped.get(source)
             const geometry = existing ?? source.clone()
@@ -397,19 +401,23 @@ async function loadProjectRail(rail: RailDefinition) {
   // Match the coordinate boundary used for train and rail editor assets.
   root.scale.x = -1
   try {
-    for (const layer of rail.models.filter(layer => layer.visible)) {
-      const asset = await getModelAsset(layer.assetId)
-      const { scene: model } = await new GLTFLoader().parseAsync(await getModelPreview(layer.assetId, layer.materialBindings), '')
+    const layers = rail.models.filter(layer => layer.visible)
+    const poses = await loadPreviewPoses(layers)
+    for (const [index, layer] of layers.entries()) {
+      const asset = nativePreview ? undefined : await getModelAsset(layer.assetId)
+      const { scene: model } = await new GLTFLoader().parseAsync(await getModelPreview(layer.assetId, layer.materialBindings, layer.flipTextureV), '')
+      const pose = poses[index]
       root.add(model)
       prepareMaterialTextures(model)
-      applyTransform(model, layer.transform)
+      applyTransform(model, pose?.layer, layer.transform)
       const flipped = new Set<THREE.BufferGeometry>()
       model.traverse(object => {
-        if (object.userData.partId) applyTransform(object, layer.partTransforms?.[object.userData.partId])
+        const id = object.userData.partId
+        if (id) applyTransform(object, pose?.parts[id], layer.partTransforms?.[id])
         if (layer.hiddenParts?.includes(object.userData.partId)) object.visible = false
         if (object instanceof THREE.Mesh) {
           object.castShadow = true; object.receiveShadow = true
-          if (layer.flipTextureV !== Boolean(asset.legacyUvCorrection) && !flipped.has(object.geometry)) {
+          if (!nativePreview && layer.flipTextureV !== Boolean(asset?.legacyUvCorrection) && !flipped.has(object.geometry)) {
             const uv = object.geometry.getAttribute('uv')
             if (uv) { for (let index=0;index<uv.count;index++) uv.setY(index,1-uv.getY(index)); uv.needsUpdate=true }
             flipped.add(object.geometry)
@@ -488,11 +496,53 @@ function positionCamera(target: THREE.PerspectiveCamera, box: THREE.Box3, mode: 
   const center=box.getCenter(new THREE.Vector3()); const size=Math.max(2,box.getSize(new THREE.Vector3()).length())
   target.position.copy(center).add(mode === 'minecraft' ? new THREE.Vector3(size*.72,size*.1-1,size*.82) : new THREE.Vector3(size*.65,size*.4-1,size*.75)); target.near=Math.max(.01,size/1000); target.far=Math.max(100,size*20); target.lookAt(center); target.updateProjectionMatrix(); return center
 }
-function applyTransform(object: THREE.Object3D, transform?: ModelTransform) {
-  if (!transform) return
-  object.position.fromArray(transform.translation)
-  object.rotation.set(...transform.rotation, 'XYZ')
-  object.scale.fromArray(transform.scale)
+async function loadPreviewPoses(layers: readonly PreviewPoseInput[]): Promise<(PreviewPose | undefined)[]> {
+  if (!nativePreview) return []
+  const indices = new Map<string, number>()
+  const inputs: PreviewPoseInput[] = []
+  const inputIndex = layers.map(({ transform, modelOffset, partTransforms }) => {
+    const edited = transform && (transform.translation.some(value => value !== 0)
+      || transform.rotation.some(value => value !== 0) || transform.scale.some(value => value !== 1))
+    if (!edited && !modelOffset?.some(value => value !== 0) && !Object.keys(partTransforms ?? {}).length) return -1
+    const input = { transform, modelOffset, partTransforms }
+    const key = JSON.stringify(input)
+    const index = indices.get(key)
+    if (index !== undefined) return index
+    indices.set(key, inputs.length)
+    return inputs.push(input) - 1
+  })
+  if (!inputs.length) return []
+  const poses = await resolvePreviewPoses(inputs)
+  return inputIndex.map(index => poses[index])
+}
+
+const rotationBasis = new THREE.Matrix3()
+const rotationMatrix = new THREE.Matrix4()
+function applyTransform(
+  object: THREE.Object3D,
+  pose?: ModelPose,
+  browserTransform?: ModelTransform,
+  browserOffset?: ModelTransform['translation'],
+) {
+  if (pose) {
+    object.position.fromArray(pose.translation)
+    rotationBasis.fromArray(pose.rotation.flat())
+    object.quaternion.setFromRotationMatrix(rotationMatrix.setFromMatrix3(rotationBasis))
+    object.scale.fromArray(pose.scale)
+    return
+  }
+  if (nativePreview) return
+  if (browserTransform) {
+    object.position.fromArray(browserTransform.translation)
+    object.rotation.set(...browserTransform.rotation, 'XYZ')
+    object.scale.fromArray(browserTransform.scale)
+  }
+  if (browserOffset) {
+    const [x, y, z] = browserOffset
+    object.position.x -= x
+    object.position.y += y
+    object.position.z += z
+  }
 }
 
 const doorPositions = new Map<THREE.Object3D, THREE.Vector3>()
