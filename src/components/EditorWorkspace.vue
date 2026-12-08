@@ -54,6 +54,7 @@ defineExpose({ inspector })
 .editor-workspace__inspector { border-left: 1px solid var(--e-border); }
 .editor-workspace__center {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(230px, 2fr) minmax(160px, 1fr);
   min-width: 0;
   min-height: 0;
