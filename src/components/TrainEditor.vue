@@ -588,11 +588,30 @@ function toggleConsistMenu(event: MouseEvent, menu: HTMLElement | undefined) {
     menu.hidePopover()
     return
   }
-  const anchor = event.currentTarget.getBoundingClientRect()
-  menu.showPopover({ source: event.currentTarget })
+  showConsistMenu(menu, event.currentTarget)
+}
+function showConsistMenu(menu: HTMLElement, source: HTMLElement, point?: { x: number; y: number }) {
+  const anchor = source.getBoundingClientRect()
+  if (!menu.matches(':popover-open')) menu.showPopover({ source })
   const { width, height } = menu.getBoundingClientRect()
-  menu.style.left = Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)) + 'px'
-  menu.style.top = (anchor.bottom + height + 14 < window.innerHeight ? anchor.bottom + 6 : Math.max(8, anchor.top - height - 6)) + 'px'
+  const left = point?.x ?? anchor.left
+  const bottom = point?.y ?? anchor.bottom + 6
+  const top = point?.y ?? anchor.top - 6
+  menu.style.left = Math.max(8, Math.min(left, window.innerWidth - width - 8)) + 'px'
+  menu.style.top = (bottom + height + 8 < window.innerHeight ? bottom : Math.max(8, top - height)) + 'px'
+}
+async function openSlotContextMenu(event: MouseEvent, index: number) {
+  const row = event.currentTarget
+  if (!(row instanceof HTMLElement)) return
+  const source = row.querySelector<HTMLElement>('.slot-select') ?? row
+  if (index !== selectedInstance.value || (isWholeTrain.value && !carriageFocused.value)) {
+    selectConsistInstance(index)
+  }
+  await nextTick()
+  const menu = slotActionsMenu.value
+  if (!menu || !source.isConnected) return
+  const point = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined
+  showConsistMenu(menu, source, point)
 }
 function addFromCarriageMenu(id: string) {
   addCarriageMenu.value?.hidePopover()
@@ -724,6 +743,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
           <template v-else>
             <TransitionGroup name="consist-order" tag="div" class="consist-items">
               <div v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" class="slot-row" :class="{selected:(!isWholeTrain || carriageFocused) && selectedInstance===index}" draggable="true"
+                @contextmenu.prevent="openSlotContextMenu($event,index)"
                 @dragstart="dragIndex=index" @dragend="dragIndex=undefined" @dragover.prevent @drop.prevent="dropInstance(index)">
                 <button class="slot-select" :aria-pressed="(!isWholeTrain || carriageFocused) && selectedInstance===index" @click="toggleConsistSelection(index)">
                   <span class="slot-number">{{ String(index+1).padStart(2,'0') }}</span>
