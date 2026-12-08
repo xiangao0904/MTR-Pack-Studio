@@ -540,6 +540,43 @@ fn get_train(state: State<AppState>, train_id: String) -> Result<TrainDefinition
     read_document::<TrainDefinition>(&mut session.container, index)
 }
 
+fn write_train_and_references(
+    container: &mut Container,
+    index: usize,
+    train: &TrainDefinition,
+    previous: &TrainDefinition,
+) -> Result<(), String> {
+    let changed: Vec<_> = train.carriages.iter().filter(|car| car.shared_id.is_some() &&
+        previous.carriages.iter().find(|old| old.id == car.id) != Some(*car)).collect();
+    if !changed.is_empty() {
+        for other_index in 0..container.index.content.len() {
+            if other_index == index || container.index.content[other_index].kind != TrainDefinition::KIND { continue; }
+            let mut other = read_document::<TrainDefinition>(container, other_index)?;
+            let mut dirty = false;
+            for target in &mut other.carriages {
+                let Some(source) = changed.iter().find(|car| car.shared_id.as_deref() == Some(target.shared_id.as_deref().unwrap_or(&target.id))) else { continue; };
+                let mut updated = (*source).clone();
+                updated.id.clone_from(&target.id);
+                updated.export_id.clone_from(&target.export_id);
+                updated.placement.clone_from(&target.placement);
+                for layer in updated.body_models.iter_mut().chain(&mut updated.bogie_1_models).chain(&mut updated.bogie_2_models) {
+                    layer.part_rules = target.model_layers().find(|old| old.id == layer.id)
+                        .map(|old| old.part_rules.clone()).unwrap_or_default();
+                }
+                if &updated != target {
+                    dirty = true;
+                    *target = updated;
+                }
+            }
+            if dirty {
+                other.revision = next_revision(&other)?;
+                write_document(container, other_index, &other)?;
+            }
+        }
+    }
+    write_document(container, index, train)
+}
+
 #[tauri::command]
 fn update_train(state: State<AppState>, mut train: TrainDefinition, expected_revision: u64) -> Result<TrainDefinition, String> {
     validate_project_name(&train.name)?; validate_resource_id(&train.export_id)?;
@@ -568,7 +605,7 @@ fn update_train(state: State<AppState>, mut train: TrainDefinition, expected_rev
     }
     if session.container.index.content.iter().enumerate().any(|(position, entry)| position != index && entry.kind == "train" && entry.name.eq_ignore_ascii_case(&train.name)) { return Err("A train with this name already exists.".into()); }
     train.revision = next_revision(&current)?;
-    commit_edit(&mut session.container, |container| write_document(container, index, &train))?;
+    commit_edit(&mut session.container, |container| write_train_and_references(container, index, &train, &current))?;
     Ok(train)
 }
 
@@ -602,11 +639,12 @@ fn import_model_into(container: &mut Container, train_id: &str, carriage_id: &st
     check_revision(&train, expected_revision, RevisionCheck::Import)?;
     if !train.carriages.iter().any(|item| item.id == carriage_id) { return Err("The selected carriage no longer exists.".into()); }
     if !matches!(slot, "body" | "bogie1" | "bogie2") { return Err("Choose a valid carriage model slot.".into()); }
+    let previous = train.clone();
     train.revision = next_revision(&train)?;
     commit_edit(container, |container| {
         let asset = import_model_asset_into(container, Path::new(path), dependency_overrides)?;
         attach_train_layer(&mut train, carriage_id, slot, &asset)?;
-        write_document(container, entry_index, &train)?;
+        write_train_and_references(container, entry_index, &train, &previous)?;
         Ok(ModelImportResult { train, asset })
     })
 }
@@ -683,9 +721,10 @@ fn attach_model_asset(state: State<AppState>, train_id: String, carriage_id: Str
     let index = entry_index::<TrainDefinition>(&session.container, &train_id)?;
     let mut train = read_document::<TrainDefinition>(&mut session.container, index)?;
     check_revision(&train, Some(expected_revision), RevisionCheck::Save)?;
+    let previous = train.clone();
     attach_train_layer(&mut train, &carriage_id, &slot, &asset)?;
     train.revision = next_revision(&train)?;
-    commit_edit(&mut session.container, |container| write_document(container, index, &train))?;
+    commit_edit(&mut session.container, |container| write_train_and_references(container, index, &train, &previous))?;
     Ok(train)
 }
 

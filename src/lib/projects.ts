@@ -17,7 +17,7 @@ export interface MaterialBinding { materialId: string; textureAssetId?: string; 
 export interface ModelTransform { translation: [number,number,number]; rotation: [number,number,number]; scale: [number,number,number] }
 export type RenderStage = 'EXTERIOR' | 'EXTERIOR_TRANSLUCENT' | 'INTERIOR' | 'INTERIOR_TRANSLUCENT' | 'LIGHT' | 'ALWAYS_ON_LIGHT'
 export interface ModelLayer { id: string; name: string; assetId: string; flipTextureV: boolean; visible: boolean; materialBindings: MaterialBinding[]; partRules: Record<string, CarPlacementRule>; hiddenParts?: string[]; transform?: ModelTransform; partTransforms?: Record<string,ModelTransform>; renderStage?: RenderStage; partRenderStages?: Record<string, RenderStage>; doorAnimations?: Record<string, DoorAnimation> }
-export interface CarriageDefinition { thumbnailHash?: string; thumbnailModelSignature?: string; id: string; exportId: string; name: string; length: number; width: number; modelOffset?: ModelTransform['translation']; bogie1Position: number; bogie2Position: number; couplingPadding1: number; couplingPadding2: number; end1: EndConfiguration; end2: EndConfiguration; placement: CarPlacementRule; bodyModels: ModelLayer[]; bogie1Models: ModelLayer[]; bogie2Models: ModelLayer[] }
+export interface CarriageDefinition { sharedId?: string; thumbnailHash?: string; thumbnailModelSignature?: string; id: string; exportId: string; name: string; length: number; width: number; modelOffset?: ModelTransform['translation']; bogie1Position: number; bogie2Position: number; couplingPadding1: number; couplingPadding2: number; end1: EndConfiguration; end2: EndConfiguration; placement: CarPlacementRule; bodyModels: ModelLayer[]; bogie1Models: ModelLayer[]; bogie2Models: ModelLayer[] }
 export interface PreviewCarriage { carriageId: string; reversed: boolean }
 export interface TrainDefinition { id: string; revision: number; exportId: string; name: string; description: string; color: string; tags: string[]; mtr3BaseTrainType: string; carriages: CarriageDefinition[]; previewConsist: PreviewCarriage[] }
 export interface RailDefinition { id: string; revision: number; exportId: string; name: string; description: string; repeatInterval: number; models: ModelLayer[] }
@@ -144,6 +144,30 @@ export async function updateTrain(path: string, train: TrainDefinition, expected
   if (inTauri()) return invoke<TrainDefinition>('update_train', { train, expectedRevision })
   const project = await getProject(path); const current = await getTrain(path, train.id)
   if (current.revision !== expectedRevision) throw new Error(t('trainConflict'))
+  const changed = train.carriages.filter(car => car.sharedId && JSON.stringify(car) !==
+    JSON.stringify(current.carriages.find(previous => previous.id === car.id)))
+  if (changed.length) {
+    const entries = project.content.filter(entry => entry.kind === 'train' && entry.id !== train.id)
+    for (const entry of entries) {
+      const key = `${dataKey(path)}:train:${entry.id}`
+      const other = JSON.parse(localStorage.getItem(key)!) as TrainDefinition
+      const before = JSON.stringify(other.carriages)
+      other.carriages = other.carriages.map(target => {
+        const source = changed.find(car => car.sharedId === (target.sharedId ?? target.id))
+        if (!source) return target
+        const updated = { ...source, id: target.id, exportId: target.exportId, placement: target.placement }
+        const rules = new Map([...target.bodyModels, ...target.bogie1Models, ...target.bogie2Models].map(layer => [layer.id, layer.partRules]))
+        for (const slot of ['bodyModels', 'bogie1Models', 'bogie2Models'] as const) {
+          updated[slot] = source[slot].map(layer => ({ ...layer, partRules: rules.get(layer.id) ?? {} }))
+        }
+        return updated
+      })
+      if (JSON.stringify(other.carriages) !== before) {
+        other.revision++
+        localStorage.setItem(key, JSON.stringify(other))
+      }
+    }
+  }
   const updated = { ...train, revision: expectedRevision + 1 }; const entry = project.content.find(item => item.id === train.id)
   if (entry) { entry.name = updated.name; entry.updatedAt = Date.now() }
   localStorage.setItem(dataKey(path), JSON.stringify(project)); localStorage.setItem(`${dataKey(path)}:train:${train.id}`, JSON.stringify(updated))

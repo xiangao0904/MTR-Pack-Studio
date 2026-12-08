@@ -74,6 +74,7 @@ export const en = {
   consist: 'Consist', wholeTrain: 'Whole Train', previewScope: 'Preview scope', consistProfile: 'Consist configuration',
   recommendedConsist: 'Manual consist', mtr3Nte: 'MTR 3 + NTE', previewCarCount: 'Preview car count', emptyCarSlot: 'Empty',
   carriageActions: 'Carriage actions', moveEarlier: 'Move earlier', moveLater: 'Move later',
+  copyCarriageFrom: 'Copy from…', referenceCarriage: 'Reference…', sharedCarriage: 'Shared carriage', noCarriageSources: 'No carriages available in other trains.',
   carriageToAdd: 'Carriage to add', addCarriageToConsist: 'Add carriage', removeFromConsist: 'Remove from consist',
   mtr3PreviewHint: 'Preview car count only affects this view. MTR 3 uses the selected base train and applies placement rules to each car position.',
   exportId: 'Export ID', description: 'Description', color: 'Color', tags: 'Tags', length: 'Length', width: 'Width', bogie1: 'Bogie 1', bogie2: 'Bogie 2',

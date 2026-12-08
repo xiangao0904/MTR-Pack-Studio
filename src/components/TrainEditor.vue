@@ -126,6 +126,7 @@ const legacySlotIndex = ref(0)
 const selectedInstance = ref(0)
 const isWholeTrain = computed(() => viewMode.value === 'consist')
 const dragIndex = ref<number>()
+const dropIndex = ref<number>()
 const consistKeys = new WeakMap<object, number>()
 let nextConsistKey = 0
 function consistKey(instance: object) { let key = consistKeys.get(instance); if (!key) { key = ++nextConsistKey; consistKeys.set(instance, key) } return key }
@@ -335,8 +336,62 @@ async function focusIssue(issue:ValidationIssue){
 }
 defineExpose({flush,focusIssue})
 function uniqueId(base:string){const used=new Set(train.value?.carriages.map(car=>car.exportId));let value=base;let n=2;while(used.has(value))value=`${base}_${n++}`;return value}
+function keepCarriageListFocus() {
+  if (!document.activeElement?.closest('.carriage-cards')) return
+  void nextTick(() => editorRoot.value?.querySelector<HTMLElement>('.carriage-card.active')?.focus())
+}
 function addCarriage(){perform(()=>{if(!train.value)return;const number=train.value.carriages.length+1;const item:CarriageDefinition={id:crypto.randomUUID(),exportId:uniqueId(`carriage_${number}`),name:`${t('carriage')} ${number}`,length:20,width:3,bogie1Position:7,bogie2Position:-7,couplingPadding1:0,couplingPadding2:0,end1:{gangway:false,barrier:false},end2:{gangway:false,barrier:false},placement:{preset:'all',offset:0,whitelist:'',blacklist:''},bodyModels:[],bogie1Models:[],bogie2Models:[]};train.value.carriages.push(item);selectedCarriageId.value=item.id})}
-function duplicateCarriage(){perform(()=>{if(!train.value||!carriage.value)return;const copy=JSON.parse(JSON.stringify(carriage.value)) as CarriageDefinition;copy.id=crypto.randomUUID();copy.name+=` ${t('copySuffix')}`;copy.exportId=uniqueId(`${copy.exportId}_copy`);for(const layer of [...copy.bodyModels,...copy.bogie1Models,...copy.bogie2Models])layer.id=crypto.randomUUID();train.value.carriages.push(copy);selectedCarriageId.value=copy.id;void loadAssets()})}
+function addExistingCarriage(source: CarriageDefinition, mode: 'copy' | 'reference', duplicate = false) {
+  const current = train.value
+  if (!current) return
+  const sharedId = source.sharedId ?? source.id
+  if (mode === 'reference' && current.carriages.some(car => (car.sharedId ?? car.id) === sharedId)) return
+  perform(() => {
+    const item = JSON.parse(JSON.stringify(source)) as CarriageDefinition
+    item.id = crypto.randomUUID()
+    item.exportId = uniqueId(duplicate ? `${source.exportId}_copy` : source.exportId)
+    item.sharedId = mode === 'reference' ? sharedId : undefined
+    if (duplicate) item.name += ` ${t('copySuffix')}`
+    if (mode === 'reference') item.placement = { preset: 'all', offset: 0, whitelist: '', blacklist: '' }
+    for (const layer of [...item.bodyModels, ...item.bogie1Models, ...item.bogie2Models]) {
+      if (mode === 'copy') layer.id = crypto.randomUUID()
+      else layer.partRules = {}
+    }
+    current.carriages.push(item)
+    selectedCarriageId.value = item.id
+    keepCarriageListFocus()
+    void loadAssets()
+  })
+}
+function duplicateCarriage() {
+  if (carriage.value) addExistingCarriage(carriage.value, 'copy', true)
+}
+
+const carriagePicker = ref<{ mode: 'copy' | 'reference'; choices?: { train: TrainDefinition; carriage: CarriageDefinition }[] }>()
+async function openCarriagePicker(mode: 'copy' | 'reference') {
+  carriagePicker.value = { mode }
+  const request = carriagePicker.value
+  try {
+    const project = await getProject(props.projectPath)
+    const entries = project.content.filter(entry => entry.kind === 'train' && entry.id !== props.entry.id)
+    const trains = await Promise.all(entries.map(entry => getTrain(props.projectPath, entry.id)))
+    if (request !== carriagePicker.value) return
+    const used = new Set(train.value?.carriages.map(car => car.sharedId ?? car.id))
+    request.choices = trains.flatMap(train => train.carriages
+      .filter(car => mode === 'copy' || !used.has(car.sharedId ?? car.id))
+      .map(carriage => ({ train, carriage })))
+  } catch (cause) {
+    if (request !== carriagePicker.value) return
+    carriagePicker.value = undefined
+    emit('error', message(cause))
+  }
+}
+function pickCarriage(source: CarriageDefinition) {
+  const mode = carriagePicker.value?.mode
+  if (!mode) return
+  carriagePicker.value = undefined
+  addExistingCarriage(source, mode)
+}
 function removeCarriage() {
   perform(() => {
     const current = train.value
@@ -346,6 +401,7 @@ function removeCarriage() {
     current.previewConsist = current.previewConsist.filter(item => item.carriageId !== removed.id)
     selectedCarriageId.value = current.carriages[0]!.id
     if (!legacyPreview.value && isWholeTrain.value) restoreConsistSelection()
+    keepCarriageListFocus()
   })
 }
 function moveCarriage(direction:-1|1){perform(()=>{if(!train.value||!carriage.value)return;const index=train.value.carriages.indexOf(carriage.value);const next=index+direction;if(next<0||next>=train.value.carriages.length)return;[train.value.carriages[index],train.value.carriages[next]]=[train.value.carriages[next]!,train.value.carriages[index]!]})}
@@ -377,6 +433,22 @@ function editorShortcut(event:KeyboardEvent){
   if(importing.value||loading.value)return
   const target=event.target instanceof HTMLElement ? event.target : undefined
   const input=target?.closest('input,textarea,select,[contenteditable=true]')
+  if (carriagePicker.value) {
+    if (event.key === 'Escape') carriagePicker.value = undefined
+    return
+  }
+  if (!input && !event.altKey && !event.shiftKey && target?.closest('.carriage-cards, .carriage-actions')) {
+    if (event.key === 'Delete' && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault()
+      if (!event.repeat) removeCarriage()
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd') {
+      event.preventDefault()
+      if (!event.repeat) duplicateCarriage()
+      return
+    }
+  }
   if(input||event.ctrlKey||event.metaKey||event.altKey)return
   if(event.key.toLowerCase()==='f')fitPreview()
 }
@@ -652,7 +724,27 @@ function runSlotAction(action: 'reverse' | 'remove' | 'previous' | 'next') {
   if (action === 'next') moveInstance(index,index+1)
 }
 function reverseInstance(){perform(()=>{const item=train.value?.previewConsist[selectedInstance.value];if(item)item.reversed=!item.reversed})}
-function dropInstance(index:number){if(dragIndex.value!==undefined)moveInstance(dragIndex.value,index);dragIndex.value=undefined}
+function startConsistDrag(event: DragEvent, index: number) {
+  dragIndex.value = index
+  if (!event.dataTransfer) return
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('text/plain', String(index))
+}
+function clearConsistDrag() {
+  dragIndex.value = undefined
+  dropIndex.value = undefined
+}
+function dragOverInstance(event: DragEvent, index: number) {
+  if (dragIndex.value === undefined) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dropIndex.value = index
+}
+function dropInstance(index: number) {
+  if (dragIndex.value !== undefined) moveInstance(dragIndex.value, index)
+  clearConsistDrag()
+}
+
 function onThumbnail(id: string, signature: string, bytes: Uint8Array) {
   const key = JSON.stringify([id, signature])
   if (thumbnailJobs.has(key)) return
@@ -698,9 +790,13 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
         <div class="train-identity"><div class="train-thumbnail"><img :src="thumbnails[selectedCarriageId] || '/images/train-placeholder.svg'" alt="" /></div><div><strong>{{ train.name }}</strong><span>{{ train.exportId }}</span></div></div>
         <label class="carriage-search"><Search :size="15" /><input v-model="carriageQuery" :placeholder="t('searchCarriages')" /></label>
         <div class="panel-heading"><strong>{{ t('carriages') }}</strong><button @click="addCarriage"><Plus :size="15" />{{ t('add') }}</button></div>
+        <div class="carriage-sources">
+          <button @click="openCarriagePicker('copy')">{{ t('copyCarriageFrom') }}</button>
+          <button @click="openCarriagePicker('reference')">{{ t('referenceCarriage') }}</button>
+        </div>
         <TransitionGroup name="carriage-order" tag="div" class="carriage-cards">
           <button v-for="item in filteredCarriages" :key="item.id" :class="['carriage-card',{active:item.id===selectedCarriageId}]" @click="selectLibraryCarriage(item.id)">
-            <span class="carriage-preview"><img :src="thumbnails[item.id] || '/images/train-placeholder.svg'" alt="" /></span><span class="carriage-copy"><strong>{{ item.name }}</strong><small>{{ item.exportId }} · {{ item.length }} m</small></span><span class="carriage-number">{{ train.carriages.indexOf(item) + 1 }}</span>
+            <span class="carriage-preview"><img :src="thumbnails[item.id] || '/images/train-placeholder.svg'" alt="" /></span><span class="carriage-copy"><strong>{{ item.name }}</strong><small v-if="item.sharedId">{{ t('sharedCarriage') }}</small><small>{{ item.exportId }} · {{ item.length }} m</small></span><span class="carriage-number">{{ train.carriages.indexOf(item) + 1 }}</span>
           </button>
         </TransitionGroup>
         <div class="carriage-actions"><button :title="t('moveUp')" @click="moveCarriage(-1)"><ArrowUp :size="16" /></button><button :title="t('moveDown')" @click="moveCarriage(1)"><ArrowDown :size="16" /></button><button :title="t('duplicate')" @click="duplicateCarriage"><Copy :size="16" /><span>{{ t('duplicate') }}</span></button><button :title="t('delete')" :disabled="train.carriages.length===1" @click="removeCarriage"><Trash2 :size="16" /><span>{{ t('delete') }}</span></button></div>
@@ -742,12 +838,12 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
           </template>
           <template v-else>
             <TransitionGroup name="consist-order" tag="div" class="consist-items">
-              <div v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" class="slot-row" :class="{selected:(!isWholeTrain || carriageFocused) && selectedInstance===index}" draggable="true"
+              <div v-for="(instance,index) in train.previewConsist" :key="consistKey(instance)" class="slot-row" :class="{selected:(!isWholeTrain || carriageFocused) && selectedInstance===index, 'drop-target':dropIndex===index && dragIndex!==index}" draggable="true"
                 @contextmenu.prevent="openSlotContextMenu($event,index)"
-                @dragstart="dragIndex=index" @dragend="dragIndex=undefined" @dragover.prevent @drop.prevent="dropInstance(index)">
+                @dragstart="startConsistDrag($event,index)" @dragend="clearConsistDrag" @dragover="dragOverInstance($event,index)" @drop.prevent="dropInstance(index)">
                 <button class="slot-select" :aria-pressed="(!isWholeTrain || carriageFocused) && selectedInstance===index" @click="toggleConsistSelection(index)">
                   <span class="slot-number">{{ String(index+1).padStart(2,'0') }}</span>
-                  <img :class="{reversed:instance.reversed}" :src="thumbnails[instance.carriageId] || '/images/train-placeholder.svg'" alt="" />
+                  <img draggable="false" :class="{reversed:instance.reversed}" :src="thumbnails[instance.carriageId] || '/images/train-placeholder.svg'" alt="" />
                   <span class="slot-name">{{ train.carriages.find(item=>item.id===instance.carriageId)?.name }}</span>
 
                 </button>
@@ -815,6 +911,22 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
     <div v-if="importing" class="editor-busy-progress"><LoadingProgress :label="t('importingAssets')" /></div>
   </fieldset>
   <div v-else class="editor-loading"><button v-if="loadFailed" @click="load">{{ t('retry') }}</button><LoadingProgress v-else :label="t('loadingTrain')" /></div>
+  <div v-if="carriagePicker" class="asset-picker-scrim" @click.self="carriagePicker=undefined">
+    <section class="asset-picker carriage-source-picker" role="dialog" aria-modal="true"
+      :aria-label="t(carriagePicker.mode==='copy' ? 'copyCarriageFrom' : 'referenceCarriage')">
+      <header>
+        <h2>{{ t(carriagePicker.mode==='copy' ? 'copyCarriageFrom' : 'referenceCarriage') }}</h2>
+        <button autofocus @click="carriagePicker=undefined">{{ t('cancel') }}</button>
+      </header>
+      <div class="asset-picker-items">
+        <LoadingProgress v-if="!carriagePicker.choices" :label="t('loading')" />
+        <p v-else-if="!carriagePicker.choices.length">{{ t('noCarriageSources') }}</p>
+        <button v-for="choice in carriagePicker.choices" :key="`${choice.train.id}:${choice.carriage.id}`" @click="pickCarriage(choice.carriage)">
+          <TrainTrack :size="16" /><span><strong>{{ choice.carriage.name }}</strong><small>{{ choice.train.name }}</small></span>
+        </button>
+      </div>
+    </section>
+  </div>
   <div v-if="picker" class="asset-picker-scrim" @click.self="picker=undefined"><div class="asset-picker"><header><h2>{{ picker.kind==='model'?t('assetModels'):t('assetTextures') }}</h2><button @click="picker=undefined">{{ t('cancel') }}</button></header><label><Search :size="15" /><input v-model="assetQuery" :placeholder="t('searchAssets')" autofocus /></label><div class="asset-picker-items"><LoadingProgress v-if="catalogLoading" :label="t('loadingAssets')" /><template v-else><button v-for="item in pickerItems" :key="'id' in item?item.id:item.hash" @click="useAsset('id' in item?item.id:item.hash)"><Box v-if="picker.kind==='model'" :size="20" /><span><strong>{{ item.name }}</strong><small>{{ 'sourceFormat' in item?item.sourceFormat.toUpperCase():`${item.width} × ${item.height}` }}</small></span></button><p v-if="!pickerItems.length">{{ picker.kind==='model'?t('noLibraryModels'):t('noLibraryTextures') }}</p></template></div></div></div>
 </template>
 
@@ -840,6 +952,12 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .carriage-search,.tree-search{height:30px;flex:none;display:flex;align-items:center;gap:7px;padding:0 8px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-bg);color:var(--e-quiet)}
 .carriage-search input,.tree-search input{width:100%;min-width:0;padding:0;border:0;outline:0;background:transparent;color:var(--e-text);font-size:12px}.carriage-search input::placeholder,.tree-search input::placeholder{color:var(--e-quiet)}
 .panel-heading{height:42px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 3px}.panel-heading strong{font-size:12px;font-weight:600;color:var(--e-muted)}
+.carriage-sources{display:flex;gap:4px;padding:0 3px 7px}
+.carriage-sources button{border:0;border-radius:4px;padding:4px 6px;color:var(--e-muted);background:transparent;font:inherit;white-space:nowrap}
+.carriage-sources button:hover{color:var(--e-text);background:var(--e-hover)}
+.carriage-source-picker{background:var(--e-surface,#202124);border-color:var(--e-border,#36373b)}
+.slot-row.drop-target{box-shadow:inset 0 0 0 1px var(--e-text)}
+.slot-row[draggable=true] .slot-select{cursor:grab}
 .panel-heading button{display:flex;align-items:center;gap:4px;padding:4px 5px;border:0;border-radius:4px;background:transparent;color:var(--e-muted);font-size:10px}.panel-heading button:hover{background:var(--e-hover);color:var(--e-text)}
 .carriage-cards{display:flex;flex-direction:column;gap:4px;flex:1;min-height:0;overflow:auto}
 .carriage-order-move,.consist-order-move{transition:transform 200ms var(--motion-ease,ease)}

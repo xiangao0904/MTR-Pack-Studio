@@ -1,6 +1,51 @@
 use super::*;
 use std::collections::BTreeMap;
 
+#[test]
+fn shared_carriages_sync_both_directions_and_keep_local_placement() {
+    let root = std::env::temp_dir().join(format!("mtr-shared-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("shared.mtrpack");
+    let mut container = Container::create(&path, "Shared").unwrap();
+    let source = TrainDefinition::new("Source", "source");
+    let mut receiver = TrainDefinition::new("Receiver", "receiver");
+    for train in [&source, &receiver] {
+        container.index.content.push(ContentEntry {
+            id: train.id.clone(), kind: "train".into(), name: train.name.clone(),
+            file: format!("content/trains/{}.json", train.id), updated_at: 0, resources: vec![],
+        });
+        let index = container.index.content.len() - 1;
+        write_document(&mut container, index, train).unwrap();
+    }
+    let previous = receiver.clone();
+    let mut linked = source.carriages[0].clone();
+    linked.shared_id = Some(linked.id.clone());
+    linked.id = receiver.carriages[0].id.clone();
+    linked.placement.preset = domain::PlacementPreset::Last;
+    receiver.carriages[0] = linked;
+    write_train_and_references(&mut container, 1, &receiver, &previous).unwrap();
+
+    let mut source = read_document::<TrainDefinition>(&mut container, 0).unwrap();
+    let previous = source.clone();
+    source.carriages[0].width = 3.4;
+    write_train_and_references(&mut container, 0, &source, &previous).unwrap();
+    let mut receiver = read_document::<TrainDefinition>(&mut container, 1).unwrap();
+    assert_eq!(receiver.carriages[0].width, 3.4);
+    assert_eq!(receiver.carriages[0].placement.preset, domain::PlacementPreset::Last);
+
+    let previous = receiver.clone();
+    receiver.carriages[0].name = "Updated cab".into();
+    write_train_and_references(&mut container, 1, &receiver, &previous).unwrap();
+    container.commit().unwrap();
+    drop(container);
+    let mut reopened = Container::open(&path).unwrap();
+    let source = read_document::<TrainDefinition>(&mut reopened, 0).unwrap();
+    assert_eq!(source.carriages[0].name, "Updated cab");
+    assert_eq!(source.carriages[0].placement.preset, domain::PlacementPreset::All);
+    drop(reopened);
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn glb_json(bytes: &[u8]) -> serde_json::Value {
     let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     serde_json::from_slice(&bytes[20..20 + length]).unwrap()

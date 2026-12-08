@@ -555,9 +555,29 @@ fn build_mtr4(
     files: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<(), String> {
     let mut vehicles = Vec::new();
+    let mut shared_tags: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for train in trains {
         for carriage in &train.carriages {
-            let base = export_base(&train.export_id, &carriage.export_id);
+            if let Some(id) = carriage.shared_id.as_deref() {
+                let tags = shared_tags.entry(id).or_default();
+                tags.extend(train.tags.iter().cloned());
+                tags.push(format!("family:{}", train.export_id));
+                tags.push(format!("type:{}", carriage.export_id));
+            }
+        }
+    }
+    for train in trains {
+        for carriage in &train.carriages {
+            let (base, mut tags) = if let Some(id) = carriage.shared_id.as_deref() {
+                let Some(tags) = shared_tags.remove(id) else { continue; };
+                let hash = blake3::hash(id.as_bytes()).to_hex();
+                (format!("shared_carriage_{}", &hash[..20]), tags)
+            } else {
+                let mut tags = train.tags.clone();
+                tags.push(format!("family:{}", train.export_id));
+                tags.push(format!("type:{}", carriage.export_id));
+                (export_base(&train.export_id, &carriage.export_id), tags)
+            };
             let models = write_mtr4_layers(
                 container,
                 namespace,
@@ -594,9 +614,6 @@ fn build_mtr4(
                 only_visible,
                 files,
             )?;
-            let mut tags = train.tags.clone();
-            tags.push(format!("family:{}", train.export_id));
-            tags.push(format!("type:{}", carriage.export_id));
             tags.sort();
             tags.dedup();
             vehicles.push(json!({"id":format!("{}:{}",namespace,base),"name":format!("{} — {}",train.name,carriage.name),"color":train.color,"transportMode":"TRAIN","length":carriage.length,"width":carriage.width,"bogie1Position":carriage.bogie_1_position,"bogie2Position":carriage.bogie_2_position,"couplingPadding1":carriage.coupling_padding_1,"couplingPadding2":carriage.coupling_padding_2,"description":train.description,"wikipediaArticle":"","tags":tags,"models":models,"bogie1Models":bogie1,"bogie2Models":bogie2,"hasGangway1":carriage.end_1.gangway,"hasGangway2":carriage.end_2.gangway,"hasBarrier1":carriage.end_1.barrier,"hasBarrier2":carriage.end_2.barrier,"legacyRiderOffset":0,"bveSoundBaseResource":"","legacySpeedSoundBaseResource":"","legacySpeedSoundCount":1,"legacyUseAccelerationSoundsWhenCoasting":false,"legacyConstantPlaybackSpeed":false,"legacyDoorSoundBaseResource":"","legacyDoorCloseSoundTime":0}));
@@ -1653,6 +1670,31 @@ fn pretty(value: &Value) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mtr4_exports_one_vehicle_for_a_shared_carriage() {
+        let root = std::env::temp_dir().join(format!("mtr-shared-export-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut container = Container::create(&root.join("export.mtrpack"), "Shared").unwrap();
+        let mut first = TrainDefinition::new("First", "first");
+        let mut second = TrainDefinition::new("Second", "second");
+        let identity = first.carriages[0].id.clone();
+        first.carriages[0].shared_id = Some(identity.clone());
+        second.carriages[0].shared_id = Some(identity);
+        let mut files = BTreeMap::new();
+        build_mtr4(&mut container, &[first, second.clone()], "test", "obj", "obj", false, &mut files).unwrap();
+        let manifest = "assets/test/mtr_custom_resources.json";
+        let combined: Value = serde_json::from_slice(&files[manifest]).unwrap();
+        let vehicles = combined["vehicles"].as_array().unwrap();
+        assert_eq!(vehicles.len(), 1);
+        assert!(vehicles[0]["tags"].as_array().unwrap().contains(&json!("family:second")));
+        assert!(vehicles[0]["tags"].as_array().unwrap().contains(&json!("family:first")));
+        build_mtr4(&mut container, &[second], "test", "obj", "obj", false, &mut files).unwrap();
+        let remaining: Value = serde_json::from_slice(&files[manifest]).unwrap();
+        assert_eq!(remaining["vehicles"][0]["id"], vehicles[0]["id"]);
+        drop(container);
+        std::fs::remove_dir_all(root).unwrap();
+    }
     use crate::{
         container::ContentEntry,
         domain::{ModelFormat, ModelLayer, TrainDefinition},

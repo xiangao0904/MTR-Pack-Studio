@@ -76,6 +76,7 @@ export const zhCN = {
   consist: '编组', wholeTrain: '整列', previewScope: '预览范围', consistProfile: '编组配置',
   recommendedConsist: '手动编组', mtr3Nte: 'MTR 3 + NTE', previewCarCount: '预览车数', emptyCarSlot: '空车位',
   carriageActions: '车位操作', moveEarlier: '向前移', moveLater: '向后移',
+  copyCarriageFrom: '复制自…', referenceCarriage: '引用…', sharedCarriage: '共享车厢', noCarriageSources: '其他列车中没有可选的车厢。',
   carriageToAdd: '要添加的车厢', addCarriageToConsist: '添加车厢', removeFromConsist: '从编组移除',
   mtr3PreviewHint: '预览车数仅影响当前视图。MTR 3 使用所选基础车型，并按车位应用布置规则。',
   exportId: '导出 ID', description: '描述', color: '颜色', tags: '标签', length: '长度', width: '宽度', bogie1: '转向架 1', bogie2: '转向架 2',
