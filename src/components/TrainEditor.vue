@@ -995,7 +995,6 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .carriage-sources{display:flex;align-items:center;gap:1px}
 .carriage-sources button+button{border-left:1px solid var(--e-border);border-radius:0 4px 4px 0}
 .panel-heading .carriage-sources-menu{width:min(144px,calc(100vw - 16px))}
-.carriage-sources-menu button{min-height:28px}
 .carriage-source-picker{box-sizing:border-box;padding:12px;background:var(--e-surface,#202124);border-color:var(--e-border,#36373b);border-radius:8px}
 .carriage-source-picker header{padding:2px 3px 10px}
 .carriage-source-picker h2{font-size:14px;margin:0;font-weight:600}
@@ -1009,7 +1008,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .carriage-source-picker .asset-picker-items span{min-width:0}
 .slot-row.drop-target{box-shadow:inset 0 0 0 1px var(--e-text)}
 .slot-row[draggable=true] .slot-select{cursor:grab}
-.panel-heading button{display:flex;align-items:center;gap:4px;padding:4px 5px;border:0;border-radius:4px;background:transparent;color:var(--e-muted);font-size:10px}.panel-heading button:hover{background:var(--e-hover);color:var(--e-text)}
+.carriage-sources button{display:flex;align-items:center;gap:4px;padding:4px 5px;border:0;border-radius:4px;background:transparent;color:var(--e-muted);font:inherit}.carriage-sources button:hover{background:var(--e-hover);color:var(--e-text)}
 .carriage-cards{display:flex;flex-direction:column;gap:4px;flex:1;min-height:0;overflow:auto}
 .carriage-order-move,.consist-order-move{transition:transform 200ms var(--motion-ease,ease)}
 .carriage-order-enter-active,.carriage-order-leave-active,.consist-order-enter-active,.consist-order-leave-active{transition:opacity 150ms ease,transform 150ms var(--motion-ease,ease)}
@@ -1051,7 +1050,9 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .consist-panel .slot-menu{position:absolute;right:3px;top:2px;width:23px;min-height:19px;padding:0;background:var(--e-surface);border-radius:3px}
 .consist-panel .add-slot{flex:none;height:40px;border:1px dashed var(--e-border)}
 .consist-menu{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(232px,calc(100vw - 16px));max-height:min(280px,70vh);overflow:auto;padding:4px;border:1px solid var(--e-border);border-radius:8px;background:var(--e-raised);color:var(--e-text);box-shadow:0 8px 28px #0008}
-.consist-menu button{width:100%;min-height:34px;padding:4px 7px;gap:8px;border-radius:4px;text-align:left;color:var(--e-text)}
+.consist-menu button{display:flex;align-items:center;width:100%;min-height:34px;padding:4px 7px;gap:8px;border:0;border-radius:4px;background:transparent;text-align:left;color:var(--e-text);font:inherit}
+.consist-menu button:hover{background:var(--e-hover)}
+.carriage-sources-menu button{min-height:28px}
 .consist-menu button:focus-visible{background:var(--e-hover);outline-offset:-1px}
 .slot-actions-menu{width:min(176px,calc(100vw - 16px))}
 .slot-actions-menu button{min-height:30px}
