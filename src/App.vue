@@ -33,6 +33,12 @@ const notice = ref('')
 const projectMenu = shallowRef<{ path: string; trigger: HTMLButtonElement }>()
 const projectMenuElement = ref<HTMLElement>()
 const activeProject = ref<ProjectSummary | null>(null)
+const screenSwitching = ref(false)
+function beginScreenSwitch() {
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+  screenSwitching.value = true
+}
+function endScreenSwitch() { screenSwitching.value = false }
 const workspace = ref<{ flush: () => Promise<void>; overview: () => Promise<void> }>()
 const editorContext = ref<{name:string;status:'saving'|'saved'|'failed'}>({name:'',status:'saved'})
 const editing = computed(()=>!!activeProject.value && !!editorContext.value.name)
@@ -213,7 +219,9 @@ function dateLabel(timestamp: number) {
     </header>
     <div class="app-content">
     <div class="app-work-area" :inert="settingsOpen">
-    <Transition :name="activeProject ? 'project-enter' : 'project-return'" mode="out-in">
+    <Transition :name="activeProject ? 'project-enter' : 'project-return'" mode="out-in"
+      @before-leave="beginScreenSwitch" @after-enter="endScreenSwitch"
+      @enter-cancelled="endScreenSwitch" @leave-cancelled="endScreenSwitch">
     <div v-if="!activeProject" class="body-shell">
       <aside class="sidebar"><nav :aria-label="t('mainNavigation')">
         <button :class="['nav-item', { selected: page === 'home' }]" @click="page = 'home'"><Home :size="22" fill="currentColor" />{{ t('home') }}</button>
@@ -260,6 +268,7 @@ function dateLabel(timestamp: number) {
       </div>
     </Teleport>
     <Transition name="studio-dialog"><div v-if="creating" class="modal-scrim"><form class="create-modal" @submit.prevent="submitProject"><div class="modal-head"><div><span class="eyebrow">{{ t('packEyebrow') }}</span><h2>{{ t('create') }}</h2></div><button type="button" class="close-button" @click="creating = false"><X :size="20" /></button></div><label>{{ t('name') }}<input v-model="projectName" autofocus maxlength="80" :placeholder="t('newPlaceholder')" /></label><label>{{ t('projectFile') }}<span class="folder-field"><input v-model="projectFile" :placeholder="t('projectFileHint')" /><button type="button" @click="chooseProjectFile">{{ t('browse') }}</button></span></label><p>{{ t('projectFileHelp') }}</p><div class="modal-actions"><button type="button" class="cancel-button" @click="creating = false">{{ t('cancel') }}</button><button class="create-button" type="submit" :disabled="busy || !projectName.trim()">{{ t('create') }}</button></div></form></div></Transition>
+    <div class="screen-veil" :class="{ visible: screenSwitching }" aria-hidden="true"></div>
     <div v-if="busy" class="global-progress"><LoadingProgress :label="t(busyLabel)" /></div>
     <div v-if="notice" class="toast" role="alert">{{ notice }}<button @click="notice = ''"><X :size="16" /></button></div>
   </div>
@@ -275,4 +284,7 @@ function dateLabel(timestamp: number) {
 .project-menu button:focus-visible {outline:1px solid #b8bac3;outline-offset:-2px}
 .global-progress{position:fixed;z-index:2000;inset:0;display:grid;place-items:center;background:#171b1fe8}
 .global-progress :deep(.loading-progress){padding:20px;border:1px solid #ffffff24;border-radius:8px;background:#252a30;box-shadow:0 16px 40px #0007}
+.screen-veil{position:fixed;z-index:1500;inset:0;background:var(--studio-bg,#191b1f);opacity:0;pointer-events:none;transition:opacity 80ms ease}
+.screen-veil.visible{opacity:1}
+@media(prefers-reduced-motion:reduce){.screen-veil{transition:none}}
 </style>

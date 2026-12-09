@@ -5,6 +5,8 @@ export const zhCN = {
   mouseControlHint: '选择预览相机的拖动方式。直接控制在松开后立即停止，惯性衰减在松开后逐渐减速。',
   mouseControlDirect: '直接控制',
   mouseControlDamping: '惯性衰减',
+  cameraMotionBlur: '自动相机动态模糊',
+  cameraMotionBlurHint: '相机在车厢之间移动或自动适配模型时，让画面过渡更柔和。',
 
   eyeCandy: '装饰物', newEyeCandy: '新建装饰物', createEyeCandy: '创建装饰物', eyeCandyName: '装饰物名称', eyeCandyNamePlaceholder: '车站长椅',
   eyeCandyEditorHint: '编辑车站道具和场景物件。一个单位等于一米。', eyeCandyModels: '装饰物模型', eyeCandyModel: '装饰物模型',

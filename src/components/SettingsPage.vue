@@ -4,6 +4,7 @@ import { ArrowLeft } from '@lucide/vue'
 import { locale, localeOptions, setLocale, t } from '../i18n'
 
 import { mouseControlMode, setMouseControlMode, type MouseControlMode } from '../lib/mouse-control-settings'
+import { autoCameraMotionBlur, setAutoCameraMotionBlur } from '../lib/camera-motion-settings'
 
 const emit = defineEmits<{ back: [] }>()
 const heading = ref<HTMLHeadingElement>()
@@ -38,6 +39,16 @@ onMounted(() => heading.value?.focus())
             <option value="direct">{{ t('mouseControlDirect') }}</option>
             <option value="damping">{{ t('mouseControlDamping') }}</option>
           </select>
+        </div>
+        <div class="settings-row">
+          <div class="setting-description">
+            <h2 id="camera-motion-blur-heading">{{ t('cameraMotionBlur') }}</h2>
+            <p id="camera-motion-blur-hint">{{ t('cameraMotionBlurHint') }}</p>
+          </div>
+          <input id="camera-motion-blur" type="checkbox" class="setting-checkbox"
+            :checked="autoCameraMotionBlur"
+            aria-labelledby="camera-motion-blur-heading" aria-describedby="camera-motion-blur-hint"
+            @change="setAutoCameraMotionBlur(($event.target as HTMLInputElement).checked)" />
         </div>
       </div>
     </div>
@@ -101,6 +112,15 @@ p { margin: 5px 0 0; color: #98a3ae; font-size: 12px; line-height: 1.5; }
 }
 .setting-select:hover { border-color: #738291; }
 .setting-select:focus-visible { outline: 2px solid #9abbd8; outline-offset: 2px; }
+.setting-checkbox {
+  justify-self: end;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #9dbce1;
+  cursor: pointer;
+}
+.setting-checkbox:focus-visible { outline: 2px solid #9abbd8; outline-offset: 3px; }
 @media (max-width: 560px) {
   .settings-row { grid-template-columns: 1fr; gap: 12px; }
   .setting-select { max-width: 240px; }

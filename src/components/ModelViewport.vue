@@ -11,6 +11,7 @@ import { PreviewEnvironmentMap } from '../lib/preview-environment-map'
 import { minecraftAtmosphere } from '../lib/minecraft-sky'
 import { defaultViewportSettings, normalizeViewportSettings } from '../lib/viewport-settings'
 import { mouseControlMode } from '../lib/mouse-control-settings'
+import { autoCameraMotionBlur } from '../lib/camera-motion-settings'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { getModelPreview, getModelAsset, inTauri, resolvePreviewPoses, type RailDefinition, type MaterialBinding, type MaterialProperties, type ModelTransform, type RenderStage } from '../lib/projects'
@@ -905,7 +906,7 @@ function panToCarriage(z: number, length: number, width: number, closeUp: boolea
 function advanceCameraTween(now:number){
   if(!cameraTween||!camera||!controls)return
   const tween=cameraTween, progress=THREE.MathUtils.clamp((now-tween.start)/(tween.duration ?? 260),0,1)
-  const blur = progress < 1 && !reducedMotion()
+  const blur = progress < 1 && autoCameraMotionBlur.value && !reducedMotion()
   const previousView = blur ? camera.matrixWorldInverse.clone() : undefined
   const previousProjection = blur ? camera.projectionMatrix.clone() : undefined
   const eased = progress ** 3 * (10 - 15 * progress + 6 * progress ** 2)

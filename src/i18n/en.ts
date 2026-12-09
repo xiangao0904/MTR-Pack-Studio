@@ -3,6 +3,8 @@ export const en = {
   mouseControlHint: 'Choose how the preview camera responds to dragging. Direct stops immediately; damping gradually slows after release.',
   mouseControlDirect: 'Direct',
   mouseControlDamping: 'Damping',
+  cameraMotionBlur: 'Automatic camera motion blur',
+  cameraMotionBlurHint: 'Soften the view while the camera moves automatically between carriages or fits the model.',
 
   eyeCandy: 'Eye candy', newEyeCandy: 'New Eye Candy', createEyeCandy: 'Create Eye Candy', eyeCandyName: 'Eye candy name', eyeCandyNamePlaceholder: 'Station bench',
   eyeCandyEditorHint: 'Edit station props and environmental objects. One unit equals one metre.', eyeCandyModels: 'Object models', eyeCandyModel: 'Object model',

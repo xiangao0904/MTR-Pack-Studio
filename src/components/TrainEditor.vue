@@ -690,11 +690,12 @@ function focusCarriage(z: number, length: number, width: number) {
   viewport.value?.panToCarriage(z, length, width, !carriageFocused.value)
   carriageFocused.value = true
 }
-function toggleConsistSelection(index: number) {
+function toggleConsistSelection(index: number, fitAfterDeselect = true) {
   const currentIndex = legacyPreview.value ? activeLegacySlot.value?.index : selectedInstance.value
   if (isWholeTrain.value && carriageFocused.value && currentIndex === index) {
     clearSelection()
-    fitPreview()
+    carriageFocused.value = false
+    if (fitAfterDeselect) fitPreview()
     return
   }
   if (legacyPreview.value) selectLegacySlot(index)
@@ -741,7 +742,7 @@ function onViewportSelect(selection: { partId: string; layerId: string; carriage
     const index = Number(selection.instanceKey.split(':', 1)[0])
     if (treeTab.value === 'consist' && carriageFocused.value &&
       index === (legacyPreview.value ? activeLegacySlot.value?.index : selectedInstance.value)) {
-      toggleConsistSelection(index)
+      toggleConsistSelection(index, false)
       return
     }
     if (legacyPreview.value && (!carriageFocused.value || treeTab.value === 'consist' || activeLegacySlot.value?.index !== index)) selectLegacySlot(index)
