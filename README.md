@@ -1,6 +1,6 @@
 # MTR Pack Studio
 
-A desktop editor for MTR resource packs. Each editable project is stored in one portable `.mtrpack` file. The current milestone includes local project management, train, rail and static eye candy editors, a shared model/texture library, 3D preview, and ZIP export for MTR 4 or MTR 3 + NTE. PIDS remains planned. The interface supports English and Simplified Chinese.
+A desktop editor for MTR resource packs. Each editable project is stored in one portable `.mtrpack` file. Studio includes train, rail, static eye candy and custom sign editors, a shared model/texture library, 3D preview, and ZIP export. Custom signs and MTR 4 vehicle behavior settings require the MTR 4 export target. PIDS remains planned. The interface supports English and Simplified Chinese.
 
 ## Stack
 

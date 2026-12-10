@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { t } from '../i18n'
 import { bindPreviewTextures, packMetallicRoughness } from './preview-glb'
+import type { InterCarModel, Mtr4Part } from './mtr4-vehicle'
 import type { DoorAnimation } from './door-preview'
 import { replaceBrowserModelLayer, replacementEyeCandyModel } from './eye-candy-model'
 import type { PreviewPose, PreviewPoseInput } from './preview-layer'
@@ -18,12 +19,16 @@ export interface MaterialProperties { metalness?: number | null; labReflectance?
 export interface MaterialBinding { materialId: string; textureAssetId?: string; properties?: MaterialProperties }
 export interface ModelTransform { translation: [number,number,number]; rotation: [number,number,number]; scale: [number,number,number] }
 export type RenderStage = 'EXTERIOR' | 'EXTERIOR_TRANSLUCENT' | 'INTERIOR' | 'INTERIOR_TRANSLUCENT' | 'LIGHT' | 'ALWAYS_ON_LIGHT'
-export interface ModelLayer { id: string; name: string; assetId: string; flipTextureV: boolean; visible: boolean; materialBindings: MaterialBinding[]; partRules: Record<string, CarPlacementRule>; hiddenParts?: string[]; transform?: ModelTransform; partTransforms?: Record<string,ModelTransform>; renderStage?: RenderStage; partRenderStages?: Record<string, RenderStage>; doorAnimations?: Record<string, DoorAnimation> }
+export interface ModelLayer { id: string; name: string; assetId: string; flipTextureV: boolean; visible: boolean; materialBindings: MaterialBinding[]; partRules: Record<string, CarPlacementRule>; hiddenParts?: string[]; transform?: ModelTransform; partTransforms?: Record<string,ModelTransform>; renderStage?: RenderStage; partRenderStages?: Record<string, RenderStage>; doorAnimations?: Record<string, DoorAnimation>; mtr4Parts?: Record<string, Mtr4Part>; gangway?: InterCarModel; barrier?: InterCarModel }
 export interface CarriageDefinition { sharedId?: string; thumbnailHash?: string; thumbnailModelSignature?: string; id: string; exportId: string; name: string; length: number; width: number; modelOffset?: ModelTransform['translation']; bogie1Position: number; bogie2Position: number; couplingPadding1: number; couplingPadding2: number; end1: EndConfiguration; end2: EndConfiguration; placement: CarPlacementRule; bodyModels: ModelLayer[]; bogie1Models: ModelLayer[]; bogie2Models: ModelLayer[] }
 export interface PreviewCarriage { carriageId: string; reversed: boolean }
 export interface TrainDefinition { id: string; revision: number; exportId: string; name: string; description: string; color: string; tags: string[]; mtr3BaseTrainType: string; carriages: CarriageDefinition[]; previewConsist: PreviewCarriage[] }
 export interface RailDefinition { id: string; revision: number; exportId: string; name: string; description: string; repeatInterval: number; models: ModelLayer[] }
 export interface EyeCandyDefinition { id: string; revision: number; exportId: string; name: string; description: string; color: string; models: ModelLayer[] }
+export interface SignDefinition {
+  id: string; revision: number; exportId: string; name: string; textureHash: string | null
+  customText: string; flipCustomText: boolean; flipTexture: boolean; small: boolean; backgroundColor: string
+}
 export type ModelFormat = 'obj' | 'fbx' | 'mqo' | 'bbmodel'
 export interface ModelPartSummary { id: string; name: string; triangleCount: number; objGroup?: string }
 export interface ModelMaterial { id: string; name: string; color: [number, number, number, number]; texture?: string; properties?: MaterialProperties }
@@ -33,7 +38,7 @@ export interface TextureCatalogItem { hash: string; name: string; width: number;
 export interface AssetCatalog { models: ModelCatalogItem[]; textures: TextureCatalogItem[] }
 export interface ImportAnalysis { format: ModelFormat; missingDependencies: string[]; parts: ModelPartSummary[]; warnings: string[] }
 export interface ExportOptions { target: 'mtr4' | 'mtr3_nte'; minecraftVersion: string; modelFormat: 'obj' | 'mqo'; onlyVisible?: boolean; bbmodelFormat?: 'obj' | 'bbmodel' }
-export interface ValidationIssue { severity: 'error' | 'warning'; message: string; content?: ContentIdentity; trainId?: string; railId?: string; eyeCandyId?: string; carriageId?: string; layerId?: string | null; field?: string }
+export interface ValidationIssue { severity: 'error' | 'warning'; message: string; content?: ContentIdentity; trainId?: string; railId?: string; signId?: string; eyeCandyId?: string; carriageId?: string; layerId?: string | null; field?: string }
 export interface ExportReport { path: string; fileCount: number; warnings: ValidationIssue[] }
 
 let browserActivePath = ''
@@ -258,9 +263,46 @@ export async function listAssets(path = browserActivePath): Promise<AssetCatalog
   }))
   const textures=browserTextures(path)
   const project=await getProject(path)
-  for(const texture of textures){texture.references=[];for(const entry of project.content.filter(item=>item.kind==='train')){const train=await getTrain(path,entry.id);for(const car of train.carriages)for(const layer of [...car.bodyModels,...car.bogie1Models,...car.bogie2Models])for(const binding of layer.materialBindings)if(binding.textureAssetId===texture.hash||Object.values(binding.properties?.maps||{}).includes(texture.hash))texture.references.push(`${train.name} / ${car.name} / ${layer.name}`)}}
-  for(const entry of project.content.filter(item=>item.kind==='rail')) { const rail=await getRail(path,entry.id); for(const texture of textures) for(const layer of rail.models) for(const binding of layer.materialBindings) if(binding.textureAssetId===texture.hash||Object.values(binding.properties?.maps||{}).includes(texture.hash)) texture.references.push(`${rail.name} / ${layer.name}`) }
-  for(const entry of project.content.filter(item=>item.kind==='eye_candy')) { const value=await getEyeCandy(path,entry.id); for(const texture of textures) for(const layer of value.models) for(const binding of layer.materialBindings) if(binding.textureAssetId===texture.hash||Object.values(binding.properties?.maps||{}).includes(texture.hash)) texture.references.push(`${value.name} / ${layer.name}`) }
+  const byHash = new Map(textures.map(texture => {
+    texture.references = []
+    return [texture.hash, texture]
+  }))
+  function recordLayer(prefix: string, layer: ModelLayer) {
+    const label = `${prefix} / ${layer.name}`
+    const hashes = new Set([
+      ...layer.materialBindings.flatMap(binding => [binding.textureAssetId, ...Object.values(binding.properties?.maps ?? {})]),
+      ...(layer.gangway?.textures ?? []), ...(layer.barrier?.textures ?? []),
+    ])
+    for (const hash of hashes) if (hash) byHash.get(hash)?.references.push(label)
+  }
+  for (const entry of project.content) {
+    switch (entry.kind) {
+      case 'train': {
+        const train = await getTrain(path, entry.id)
+        for (const car of train.carriages) {
+          for (const layer of [...car.bodyModels, ...car.bogie1Models, ...car.bogie2Models]) {
+            recordLayer(`${train.name} / ${car.name}`, layer)
+          }
+        }
+        break
+      }
+      case 'rail': {
+        const rail = await getRail(path, entry.id)
+        for (const layer of rail.models) recordLayer(rail.name, layer)
+        break
+      }
+      case 'eye_candy': {
+        const object = await getEyeCandy(path, entry.id)
+        for (const layer of object.models) recordLayer(object.name, layer)
+        break
+      }
+      case 'sign': {
+        const sign = await getSign(path, entry.id)
+        if (sign.textureHash) byHash.get(sign.textureHash)?.references.push(sign.name)
+        break
+      }
+    }
+  }
   return {models,textures}
 }
 
@@ -511,6 +553,57 @@ export async function importRailModel(projectPath: string, railId: string, path:
   const rail = await getRail(projectPath, railId)
   rail.models.push({ id: crypto.randomUUID(), name: asset.name, assetId: asset.id, visible: true, flipTextureV: false, materialBindings: [], partRules: {} })
   return { rail: await updateRail(projectPath, rail, expectedRevision), asset }
+}
+
+const signKey = (path: string, id: string) => `${dataKey(path)}:sign:${id}`
+
+export async function createSign(path: string, name: string): Promise<ContentEntry> {
+  const base = slug(name, 'sign')
+  if (inTauri()) return invoke('create_sign', { name, exportId: base })
+  const project = await getProject(path)
+  const signs = await Promise.all(project.content.filter(entry => entry.kind === 'sign').map(entry => getSign(path, entry.id)))
+  let exportId = base
+  for (let suffix = 2; signs.some(sign => sign.exportId === exportId); suffix++) exportId = `${base}_${suffix}`
+  const sign: SignDefinition = {
+    id: crypto.randomUUID(), revision: 1, name, exportId, textureHash: null,
+    customText: '', flipCustomText: false, flipTexture: false, small: false, backgroundColor: '',
+  }
+  const entry = { id: sign.id, kind: 'sign', name, file: `content/signs/${sign.id}.json`, updatedAt: Date.now() }
+  project.content.push(entry)
+  localStorage.setItem(signKey(path, sign.id), JSON.stringify(sign))
+  localStorage.setItem(dataKey(path), JSON.stringify(project))
+  return entry
+}
+
+export async function getSign(path: string, signId: string): Promise<SignDefinition> {
+  if (inTauri()) return invoke('get_sign', { signId })
+  const value = localStorage.getItem(signKey(path, signId))
+  if (!value) throw new Error(t('signMissing'))
+  return JSON.parse(value)
+}
+
+export async function updateSign(path: string, sign: SignDefinition, expectedRevision: number): Promise<SignDefinition> {
+  if (inTauri()) return invoke('update_sign', { sign, expectedRevision })
+  const current = await getSign(path, sign.id)
+  if (current.revision !== expectedRevision) throw new Error(t('signConflict'))
+  if (!sign.name.trim() || !/^[a-z0-9_.-]{1,80}$/.test(sign.exportId)) throw new Error(t('signInvalid'))
+  const project = await getProject(path)
+  const others = await Promise.all(project.content.filter(entry => entry.kind === 'sign' && entry.id !== sign.id).map(entry => getSign(path, entry.id)))
+  if (others.some(other => other.exportId === sign.exportId)) throw new Error(t('signDuplicate'))
+  const updated = { ...sign, revision: expectedRevision + 1 }
+  const entry = project.content.find(item => item.id === sign.id)
+  if (entry) { entry.name = updated.name; entry.updatedAt = Date.now() }
+  localStorage.setItem(signKey(path, sign.id), JSON.stringify(updated))
+  localStorage.setItem(dataKey(path), JSON.stringify(project))
+  return updated
+}
+
+export async function deleteSign(path: string, signId: string): Promise<void> {
+  if (inTauri()) return invoke('delete_sign', { signId })
+  const project = await getProject(path)
+  project.content = project.content.filter(entry => entry.id !== signId)
+  localStorage.setItem(dataKey(path), JSON.stringify(project))
+  localStorage.removeItem(signKey(path, signId))
 }
 
 export async function createEyeCandy(path: string, name: string): Promise<ContentEntry> {

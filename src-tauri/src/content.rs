@@ -1,6 +1,6 @@
 use crate::{
     container::{Container, ContentEntry},
-    domain::{slugify, EyeCandyDefinition, RailDefinition, TrainDefinition},
+    domain::{slugify, EyeCandyDefinition, RailDefinition, SignDefinition, TrainDefinition},
     now_ms,
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -81,6 +81,16 @@ impl ContentDocument for EyeCandyDefinition {
     fn revision(&self) -> u64 {
         self.revision
     }
+}
+
+impl ContentDocument for SignDefinition {
+    const KIND: &'static str = "sign";
+    const LABEL: &'static str = "Sign";
+    const DIRECTORY: &'static str = "signs";
+
+    fn id(&self) -> &str { &self.id }
+    fn name(&self) -> &str { &self.name }
+    fn revision(&self) -> u64 { self.revision }
 }
 
 fn missing_entry<D: ContentDocument>() -> String {

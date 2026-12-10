@@ -4,6 +4,21 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct SignDefinition {
+    pub id: String,
+    pub revision: u64,
+    pub export_id: String,
+    pub name: String,
+    pub texture_hash: Option<String>,
+    pub custom_text: String,
+    pub flip_custom_text: bool,
+    pub flip_texture: bool,
+    pub small: bool,
+    pub background_color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct EyeCandyDefinition {
     pub id: String,
     pub revision: u64,
@@ -110,6 +125,72 @@ pub struct ModelLayer {
     #[serde(default)] pub part_render_stages: BTreeMap<String, RenderStage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub door_animations: BTreeMap<String, DoorAnimation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mtr4_parts: BTreeMap<String, Mtr4Part>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gangway: Option<InterCarModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barrier: Option<InterCarModel>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Mtr4Part {
+    pub kind: PartKind,
+    pub condition: PartCondition,
+    pub positions: Vec<[f64; 3]>,
+    pub flipped_positions: Vec<[f64; 3]>,
+    pub display_type: DisplayType,
+    pub display_text: String,
+    pub display_color: Option<String>,
+    pub display_color_cjk: Option<String>,
+    pub display_x_padding: f64,
+    pub display_y_padding: f64,
+    pub display_max_line_height: Option<f64>,
+    pub display_cjk_size_ratio: Option<f64>,
+    pub display_pad_zeros: u32,
+    pub display_options: Vec<DisplayOption>,
+    pub opening_from: u32,
+    pub opening_until: u32,
+    pub closing_from: u32,
+    pub closing_until: u32,
+    pub flash_on: u32,
+    pub flash_off: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PartKind { #[default] Normal, Display, Floor, Doorway }
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PartCondition {
+    #[default] Normal, AtDepot, OnRouteForwards, OnRouteBackwards, DoorsClosed, DoorsOpened,
+    ChristmasLightRed, ChristmasLightYellow, ChristmasLightGreen, ChristmasLightBlue,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DisplayType {
+    #[default] Destination, RouteNumber, DepartureIndex, NextStation, NextStationKcr,
+    NextStationMtr, NextStationUk, RouteColor, RouteColorRounded,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum DisplayOption {
+    SingleLine, UpperCase, SpaceCjk, ScrollNormal, ScrollLightRail, SevenSegment,
+    AlignLeftCjk, AlignRightCjk, AlignLeft, AlignRight, AlignTop, AlignBottom, CycleLanguages,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InterCarModel {
+    pub width: f64,
+    pub height: f64,
+    pub y_offset: f64,
+    pub z_offset: f64,
+    pub textures: [Option<String>; 6],
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -118,7 +199,7 @@ pub enum DoorSide { Left, Right }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum DoorPreset { Standard, StandardSlow, Constant, PlugFast, PlugSlow }
+pub enum DoorPreset { Standard, StandardSlow, Constant, PlugFast, PlugSlow, PlugSlow2, PlugSlow3, Bouncy1, Bouncy2, Mlr, R179, R211 }
 
 impl DoorPreset {
     pub fn mtr4(self) -> &'static str {
@@ -128,6 +209,13 @@ impl DoorPreset {
             Self::Constant => "CONSTANT",
             Self::PlugFast => "PLUG_FAST",
             Self::PlugSlow => "PLUG_SLOW",
+            Self::PlugSlow2 => "PLUG_SLOW_2",
+            Self::PlugSlow3 => "PLUG_SLOW_3",
+            Self::Bouncy1 => "BOUNCY_1",
+            Self::Bouncy2 => "BOUNCY_2",
+            Self::Mlr => "MLR",
+            Self::R179 => "R179",
+            Self::R211 => "R211",
         }
     }
 }
@@ -152,7 +240,7 @@ impl DoorAnimation {
     }
 
     pub fn mtr4_multipliers(self) -> [f64; 2] {
-        let outward = if matches!(self.preset, DoorPreset::PlugFast | DoorPreset::PlugSlow) {
+        let outward = if matches!(self.preset, DoorPreset::PlugFast | DoorPreset::PlugSlow | DoorPreset::PlugSlow2 | DoorPreset::PlugSlow3) {
             let sign = match self.side { DoorSide::Left => -1.0, DoorSide::Right => 1.0 };
             self.outward * sign * 16.0
         } else { 0.0 };

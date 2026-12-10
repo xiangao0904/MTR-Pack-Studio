@@ -20,6 +20,7 @@ export function replaceBrowserModelLayer(previous: ModelLayer | undefined, asset
   layer.partTransforms = Object.fromEntries(Object.entries(layer.partTransforms || {}).filter(([id]) => parts.has(id)))
   layer.partRenderStages = Object.fromEntries(Object.entries(layer.partRenderStages || {}).filter(([id]) => parts.has(id)))
   layer.partRules = Object.fromEntries(Object.entries(layer.partRules).filter(([id]) => parts.has(id)))
+  if (layer.mtr4Parts) layer.mtr4Parts = Object.fromEntries(Object.entries(layer.mtr4Parts).filter(([id]) => parts.has(id)))
   if (layer.doorAnimations) layer.doorAnimations = Object.fromEntries(Object.entries(layer.doorAnimations).filter(([id]) => parts.has(id)))
   return layer
 }

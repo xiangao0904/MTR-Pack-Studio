@@ -1,8 +1,9 @@
 use crate::{
     container::Container,
     content::load_for_export,
-    domain::{AssetDefinition, CarriageDefinition, DoorAnimation, ModelLayer, ModelTransform, EyeCandyDefinition, RailDefinition, RenderStage, TrainDefinition},
+    domain::{AssetDefinition, CarriageDefinition, DoorAnimation, ModelLayer, ModelTransform, EyeCandyDefinition, RailDefinition, RenderStage, SignDefinition, PartKind, TrainDefinition},
     model::{ModelDocument, ModelMaterial, ModelPart},
+    domain::InterCarModel,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -12,6 +13,8 @@ use std::{
     io::Write,
     path::Path,
 };
+
+const MTR4_MANIFEST: &str = "assets/mtr/mtr_custom_resources.json";
 
 const NTE_EXTERIOR_TRANSLUCENCY_REQUIRES_OBJ: &str =
     "Exterior translucency requires OBJ export for MTR 3 + NTE.";
@@ -36,6 +39,7 @@ pub struct ValidationIssue {
     pub message: String,
     pub train_id: Option<String>,
     pub rail_id: Option<String>,
+    pub sign_id: Option<String>,
     pub eye_candy_id: Option<String>,
     pub carriage_id: Option<String>,
     pub layer_id: Option<String>,
@@ -85,6 +89,8 @@ pub fn validate(
     let rails = load_rails(container)?;
     let eye_candies = load_eye_candies(container)?;
     let mut issues = Vec::new();
+    let signs = load_for_export::<SignDefinition>(container)?;
+    validate_signs(container, &signs, options, &mut issues);
     let mut ids = BTreeSet::new();
     if !valid_id(&container.index.namespace) {
         issue(
@@ -129,11 +135,11 @@ pub fn validate(
     if !matches!(options.bbmodel_format.as_str(), "" | "obj" | "bbmodel") {
         issue(&mut issues, "error", "BBMODEL export format must be BBMODEL or OBJ.", None, None, Some("bbmodelFormat"));
     }
-    if trains.is_empty() && rails.is_empty() && eye_candies.is_empty() {
+    if trains.is_empty() && rails.is_empty() && eye_candies.is_empty() && signs.is_empty() {
         issue(
             &mut issues,
             "error",
-            "Create at least one train, rail, or eye candy before exporting.",
+            "Create at least one train, rail, eye candy, or sign before exporting.",
             None,
             None,
             None,
@@ -325,9 +331,26 @@ pub fn validate(
                         errors.push((format!("partTransforms.{part_id}"), error));
                     }
                 }
+                let has_mtr4_settings = !layer.mtr4_parts.is_empty() || layer.gangway.is_some() || layer.barrier.is_some();
+                if options.target != "mtr4" && has_mtr4_settings {
+                    errors.push(("models.mtr4Settings".into(), "Part behavior and inter-car model settings require MTR 4 export.".into()));
+                }
+                for model in layer.gangway.iter().chain(layer.barrier.iter()) {
+                    if !valid_inter_car_model(container, model) {
+                        errors.push(("models.interCar".into(), "Enter valid dimensions and textures for the inter-car model.".into()));
+                    }
+                }
                 match load_asset(container, &layer.asset_id) {
                     Err(error) => errors.push(("models".into(), error)),
                     Ok((asset, document)) => {
+                        let native_mtr4 = options.target == "mtr4" && options.bbmodel_format == "bbmodel"
+                            && asset.source_format == crate::domain::ModelFormat::Bbmodel;
+                        if options.target == "mtr4" && !native_mtr4 && document.parts.iter()
+                            .filter(|part| !options.only_visible || !layer.hidden_parts.contains(&part.id))
+                            .filter_map(|part| layer.mtr4_parts.get(&part.id))
+                            .any(|behavior| behavior.kind != PartKind::Normal) {
+                            errors.push(("models.partBehavior".into(), "Displays, floors and doorways require a Blockbench model exported as BBMODEL.".into()));
+                        }
                         if options.bbmodel_format == "bbmodel" {
                             if asset.source_format == crate::domain::ModelFormat::Bbmodel {
                                 let native_check = (|| {
@@ -467,7 +490,7 @@ pub fn validate(
                         severity: "error".into(),
                         message,
                         train_id: Some(train.id.clone()),
-                        rail_id: None,
+                        rail_id: None, sign_id: None,
                         eye_candy_id: None,
                         carriage_id: Some(carriage.id.clone()),
                         layer_id: Some(layer.id.clone()),
@@ -530,6 +553,7 @@ pub fn export(
     }
     build_rails(container, options, &mut files)?;
     build_eye_candies(container, options, &mut files)?;
+    if options.target == "mtr4" { build_signs(container, &mut files)?; }
     write_zip(path, &files)?;
     Ok(ExportReport {
         path: path.to_string_lossy().into_owned(),
@@ -616,7 +640,7 @@ fn build_mtr4(
         }
     }
     files.insert(
-        format!("assets/{namespace}/mtr_custom_resources.json"),
+        MTR4_MANIFEST.into(),
         pretty(&json!({"vehicles":vehicles}))?,
     );
     Ok(())
@@ -697,8 +721,7 @@ fn write_mtr4_layers(
             let texture_path = format!("textures/vehicle/{name}");
             native["textures"]=json!([{"id":"0","name":texture_path.rsplit('/').next().unwrap(),"relative_path":format!("../../{texture_path}")}]);
             files.insert(format!("assets/{namespace}/models/vehicle/{suffix}.bbmodel"), pretty(&native)?);
-            files.insert(format!("assets/{namespace}/properties/vehicle/{suffix}.json"),pretty(&mtr4_properties(&document,layer))?);
-            files.insert(format!("assets/{namespace}/properties/definition/{suffix}.json"),pretty(&json!({"positionDefinitions":[{"name":"origin","positions":[{"x":0,"y":0,"z":0}],"positionsFlipped":[]}]}))?);
+            write_mtr4_properties(container, &document, layer, namespace, &suffix, true, files)?;
             output.push(json!({"modelResource":format!("{namespace}:models/vehicle/{suffix}.bbmodel"),"textureResource":format!("{namespace}:{texture_path}"),"modelPropertiesResource":format!("{namespace}:properties/vehicle/{suffix}.json"),"positionDefinitionsResource":format!("{namespace}:properties/definition/{suffix}.json"),"flipTextureV":false}));
             continue;
         }
@@ -707,6 +730,7 @@ fn write_mtr4_layers(
             translate_carriage_part(part, model_offset, 0.0)?;
         }
         let groups = material_groups(&document);
+        let mut first_group = true;
         for (group_index, mut parts) in groups {
             let group_name = group_index
                 .map(|value| value.to_string())
@@ -745,10 +769,8 @@ fn write_mtr4_layers(
             let texture_resource = write_texture(
                 container, &asset, material, namespace, &suffix, layer, files,
             )?;
-            let properties = format!("assets/{namespace}/properties/vehicle/{suffix}.json");
-            files.insert(properties, pretty(&mtr4_properties(&filtered, layer))?);
-            let positions = format!("assets/{namespace}/properties/definition/{suffix}.json");
-            files.insert(positions,pretty(&json!({"positionDefinitions":[{"name":"origin","positions":[{"x":0,"y":0,"z":0}],"positionsFlipped":[]}]}))?);
+            write_mtr4_properties(container, &filtered, layer, namespace, &suffix, first_group, files)?;
+            first_group = false;
             output.push(json!({"modelResource":format!("{namespace}:models/vehicle/{suffix}.{extension}"),"textureResource":texture_resource,"modelPropertiesResource":format!("{namespace}:properties/vehicle/{suffix}.json"),"positionDefinitionsResource":format!("{namespace}:properties/definition/{suffix}.json"),"flipTextureV":document.flip_v(layer.flip_texture_v)}));
         }
     }
@@ -977,7 +999,7 @@ fn validate_eye_candies(container: &mut Container, eye_candies: &[EyeCandyDefini
     let mut ids = BTreeSet::new();
     for eye_candy in eye_candies {
         let mut report = |layer: Option<&ModelLayer>, field: &str, message: String| {
-            issues.push(ValidationIssue {severity: "error".into(), message, train_id: None, rail_id: None, eye_candy_id: Some(eye_candy.id.clone()), carriage_id: None, layer_id: layer.map(|l| l.id.clone()), field: Some(field.into())});
+            issues.push(ValidationIssue {severity: "error".into(), message, train_id: None, rail_id: None, sign_id: None, eye_candy_id: Some(eye_candy.id.clone()), carriage_id: None, layer_id: layer.map(|l| l.id.clone()), field: Some(field.into())});
         };
         if !valid_id(&eye_candy.export_id) || !ids.insert(eye_candy.export_id.clone()) {
             report(None, "exportId", "Eye candy export IDs must be valid and unique.".into());
@@ -986,6 +1008,71 @@ fn validate_eye_candies(container: &mut Container, eye_candies: &[EyeCandyDefini
         if eye_candy.color.len() != 6 || !eye_candy.color.chars().all(|c| c.is_ascii_hexdigit()) { report(None, "color", "Eye candy color must contain six hexadecimal digits.".into()); }
         validate_static_models(container, &eye_candy.models, options, StaticModelKind::EyeCandy, report);
     }
+}
+
+fn valid_inter_car_model(container: &mut Container, model: &InterCarModel) -> bool {
+    [model.width, model.height, model.z_offset].into_iter().all(|value| value.is_finite() && value >= 0.0)
+        && model.y_offset.is_finite()
+        && model.textures.iter().flatten().all(|hash| project_texture(container, hash).is_ok())
+}
+
+fn validate_signs(container: &mut Container, signs: &[SignDefinition], options: &ExportOptions, issues: &mut Vec<ValidationIssue>) {
+    let mut ids = BTreeSet::new();
+    for sign in signs {
+        let mut report = |field: &str, message: &str| issues.push(ValidationIssue {
+            severity: "error".into(), message: message.into(), sign_id: Some(sign.id.clone()),
+            train_id: None, rail_id: None, eye_candy_id: None, carriage_id: None,
+            layer_id: None, field: Some(field.into()),
+        });
+        if options.target != "mtr4" {
+            report("target", "Custom signs require MTR 4 export.");
+            continue;
+        }
+        if !valid_id(&sign.export_id) || !ids.insert(&sign.export_id) {
+            report("exportId", "Sign export IDs must be valid and unique.");
+        }
+        if !sign.background_color.is_empty() && !is_rgb_hex(&sign.background_color) {
+            report("backgroundColor", "Sign background color must contain six hexadecimal digits.");
+        }
+        if !sign.texture_hash.as_deref().is_some_and(|hash| project_texture(container, hash).is_ok()) {
+            report("textureHash", "Choose a valid texture for the sign.");
+        }
+    }
+}
+
+fn is_rgb_hex(value: &str) -> bool {
+    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn project_texture(container: &mut Container, hash: &str) -> Result<Vec<u8>, String> {
+    crate::normalize_png(&container.read_blob(hash)?)
+}
+
+fn export_project_texture(container: &mut Container, namespace: &str, directory: &str, hash: &str, files: &mut BTreeMap<String, Vec<u8>>) -> Result<String, String> {
+    let bytes = project_texture(container, hash)?;
+    let name = store_texture_bundle(files, &format!("assets/{namespace}/{directory}"), bytes, None)?;
+    Ok(format!("{namespace}:{directory}/{name}"))
+}
+
+fn build_signs(container: &mut Container, files: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+    let signs = load_for_export::<SignDefinition>(container)?;
+    if signs.is_empty() { return Ok(()); }
+    let namespace = container.index.namespace.clone();
+    let mut entries = Vec::new();
+    for sign in signs {
+        let texture = export_project_texture(container, &namespace, "textures/sign",
+            sign.texture_hash.as_deref().ok_or("Missing sign texture")?, files)?;
+        entries.push(json!({
+            "id": format!("{namespace}:{}", sign.export_id), "textureResource": texture,
+            "customText": sign.custom_text, "flipCustomText": sign.flip_custom_text,
+            "flipTexture": sign.flip_texture, "small": sign.small, "backgroundColor": sign.background_color,
+        }));
+    }
+    let mut manifest: Value = serde_json::from_slice(files.get(MTR4_MANIFEST).ok_or("Missing resource manifest")?)
+        .map_err(|error| error.to_string())?;
+    manifest["signs"] = json!(entries);
+    files.insert(MTR4_MANIFEST.into(), pretty(&manifest)?);
+    Ok(())
 }
 
 fn build_eye_candies(container: &mut Container, options: &ExportOptions, files: &mut BTreeMap<String, Vec<u8>>) -> Result<(), String> {
@@ -1004,7 +1091,7 @@ fn build_eye_candies(container: &mut Container, options: &ExportOptions, files: 
         }
     }
     if options.target == "mtr4" {
-        let path = format!("assets/{namespace}/mtr_custom_resources.json");
+        let path = MTR4_MANIFEST.to_string();
         let mut resources: Value = serde_json::from_slice(files.get(&path).ok_or("Missing resource manifest")?).map_err(|e|e.to_string())?;
         resources["objects"] = Value::Array(objects);
         files.insert(path, pretty(&resources)?);
@@ -1022,7 +1109,7 @@ fn validate_rails(container: &mut Container, rails: &[RailDefinition], options: 
     let mut ids = BTreeSet::new();
     for rail in rails {
         let mut report = |layer: Option<&ModelLayer>, field: &str, message: String| {
-            issues.push(ValidationIssue {severity: "error".into(), message, train_id: None, rail_id: Some(rail.id.clone()), eye_candy_id: None, carriage_id: None, layer_id: layer.map(|l| l.id.clone()), field: Some(field.into())});
+            issues.push(ValidationIssue {severity: "error".into(), message, train_id: None, sign_id: None, rail_id: Some(rail.id.clone()), eye_candy_id: None, carriage_id: None, layer_id: layer.map(|l| l.id.clone()), field: Some(field.into())});
         };
         if !valid_id(&rail.export_id) || !ids.insert(rail.export_id.clone()) {
             report(None, "exportId", "Rail export IDs must be valid and unique.".into());
@@ -1050,7 +1137,7 @@ fn build_rails(container: &mut Container, options: &ExportOptions, files: &mut B
         }
     }
     if options.target == "mtr4" {
-        let path = format!("assets/{namespace}/mtr_custom_resources.json");
+        let path = MTR4_MANIFEST.to_string();
         let mut resources: Value = serde_json::from_slice(files.get(&path).ok_or("Missing resource manifest")?).map_err(|e|e.to_string())?;
         resources["rails"] = Value::Array(entries);
         files.insert(path, pretty(&resources)?);
@@ -1226,21 +1313,63 @@ fn material_groups(document: &ModelDocument) -> Vec<(Option<usize>, Vec<ModelPar
     }
     map.into_iter().collect()
 }
+fn write_mtr4_properties(
+    container: &mut Container, document: &ModelDocument, layer: &ModelLayer,
+    namespace: &str, suffix: &str, include_inter_car_models: bool, files: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let mut properties = mtr4_properties(document, layer);
+    let mut definitions = vec![json!({"name":"origin","positions":[{"x":0,"y":0,"z":0}],"positionsFlipped":[]})];
+    for (index, part) in document.parts.iter().enumerate() {
+        let Some(behavior) = layer.mtr4_parts.get(&part.id) else { continue };
+        if behavior.positions.is_empty() && behavior.flipped_positions.is_empty() { continue; }
+        let name = format!("part_{index}");
+        let coordinates = |positions: &[[f64; 3]]| positions.iter()
+            .map(|[x,y,z]| json!({"x":x,"y":y,"z":z})).collect::<Vec<_>>();
+        definitions.push(json!({"name":name, "positions":coordinates(&behavior.positions),
+            "positionsFlipped":coordinates(&behavior.flipped_positions)}));
+        properties["parts"][index]["positionDefinitions"] = json!([name]);
+    }
+    if include_inter_car_models {
+        for (prefix, model) in [("gangway", &layer.gangway), ("barrier", &layer.barrier)] {
+            let Some(model) = model else { continue };
+            for (field, value) in [("Width",model.width), ("Height",model.height),
+                ("YOffset",model.y_offset), ("ZOffset",model.z_offset)] {
+                properties[format!("{prefix}{field}")] = json!(value);
+            }
+            for (face, texture) in ["InnerSide","InnerTop","InnerBottom","OuterSide","OuterTop","OuterBottom"].into_iter().zip(&model.textures) {
+                if let Some(hash) = texture {
+                    let resource = export_project_texture(container, namespace, "textures/inter_car", hash, files)?;
+                    properties[format!("{prefix}{face}Resource")] = json!(resource);
+                }
+            }
+        }
+    }
+    files.insert(format!("assets/{namespace}/properties/vehicle/{suffix}.json"), pretty(&properties)?);
+    files.insert(format!("assets/{namespace}/properties/definition/{suffix}.json"),
+        pretty(&json!({"positionDefinitions": definitions}))?);
+    Ok(())
+}
+
 fn mtr4_properties(document: &ModelDocument, layer: &ModelLayer) -> Value {
     let parts: Vec<_> = document.parts.iter().map(|part| {
         let door = layer.door_animations.get(&part.id);
         let [x, z] = door.map_or([0.0; 2], |door| door.mtr4_multipliers());
+        let behavior = layer.mtr4_parts.get(&part.id).cloned().unwrap_or_default();
         json!({
             "names": [safe_name(&part.name)], "positionDefinitions": ["origin"],
-            "condition": "NORMAL", "renderStage": layer.render_stage_for(&part.id).mtr4(), "type": "NORMAL",
-            "displayXPadding": 0, "displayYPadding": 0, "displayColorCjk": "FFFFFF", "displayColor": "FFFFFF",
-            "displayMaxLineHeight": 0, "displayCjkSizeRatio": 1, "displayPadZeros": 0,
-            "displayType": "DESTINATION", "displayDefaultText": "",
+            "condition": behavior.condition, "renderStage": layer.render_stage_for(&part.id).mtr4(), "type": behavior.kind,
+            "displayXPadding": behavior.display_x_padding, "displayYPadding": behavior.display_y_padding,
+            "displayColorCjk": behavior.display_color_cjk.as_deref().unwrap_or("FFFFFF"),
+            "displayColor": behavior.display_color.as_deref().unwrap_or("FFFFFF"),
+            "displayMaxLineHeight": behavior.display_max_line_height.unwrap_or(1.5),
+            "displayCjkSizeRatio": behavior.display_cjk_size_ratio.unwrap_or(1.0),
+            "displayPadZeros": behavior.display_pad_zeros, "displayOptions": behavior.display_options,
+            "displayType": behavior.display_type, "displayDefaultText": behavior.display_text,
             "doorXMultiplier": x, "doorZMultiplier": z,
             "doorAnimationType": door.map_or("STANDARD", |door| door.preset.mtr4()),
-            "renderFromOpeningDoorTime": 0, "renderUntilOpeningDoorTime": 0,
-            "renderFromClosingDoorTime": 0, "renderUntilClosingDoorTime": 0,
-            "flashOffTime": 0, "flashOnTime": 0,
+            "renderFromOpeningDoorTime": behavior.opening_from, "renderUntilOpeningDoorTime": behavior.opening_until,
+            "renderFromClosingDoorTime": behavior.closing_from, "renderUntilClosingDoorTime": behavior.closing_until,
+            "flashOffTime": behavior.flash_off, "flashOnTime": behavior.flash_on,
         })
     }).collect();
     json!({"parts":parts,"modelYOffset":0,"gangwayInnerSideResource":"","gangwayInnerTopResource":"","gangwayInnerBottomResource":"","gangwayOuterSideResource":"","gangwayOuterTopResource":"","gangwayOuterBottomResource":"","gangwayWidth":0,"gangwayHeight":0,"gangwayYOffset":0,"gangwayZOffset":0,"barrierInnerSideResource":"","barrierInnerTopResource":"","barrierInnerBottomResource":"","barrierOuterSideResource":"","barrierOuterTopResource":"","barrierOuterBottomResource":"","barrierWidth":0,"barrierHeight":0,"barrierYOffset":0,"barrierZOffset":0})
@@ -1592,7 +1721,7 @@ fn issue(
         severity: severity.into(),
         message: message.into(),
         train_id: train_id.map(Into::into),
-        rail_id: None,
+        rail_id: None, sign_id: None,
                         eye_candy_id: None,
         carriage_id: carriage_id.map(Into::into),
         layer_id: None,
@@ -1658,7 +1787,7 @@ mod tests {
         second.carriages[0].shared_id = Some(identity);
         let mut files = BTreeMap::new();
         build_mtr4(&mut container, &[first, second.clone()], "test", "obj", "obj", false, &mut files).unwrap();
-        let manifest = "assets/test/mtr_custom_resources.json";
+        let manifest = MTR4_MANIFEST;
         let combined: Value = serde_json::from_slice(&files[manifest]).unwrap();
         let vehicles = combined["vehicles"].as_array().unwrap();
         assert_eq!(vehicles.len(), 1);
@@ -1727,7 +1856,7 @@ mod tests {
             let path = format!("assets/{ns}/models/eye_candy/bench.{}",opt.model_format);
             let source = std::str::from_utf8(&files[&path]).unwrap(); assert!(!source.contains("default.png"));
             if opt.target == "mtr4" {
-                let manifest = read_json(&files, &format!("assets/{ns}/mtr_custom_resources.json"));
+                let manifest = read_json(&files, MTR4_MANIFEST);
                 check_schema(&manifest, "customResources.json"); check_schema(&manifest["objects"][0], "objectResource.json");
                 assert_eq!(manifest["objects"][0]["modelResource"],format!("{ns}:models/eye_candy/bench.{}",opt.model_format));
                 assert_eq!(manifest["vehicles"],json!([])); assert_eq!(manifest["objects"][0]["scale"],json!({"x":1,"y":1,"z":1}));
@@ -1779,7 +1908,7 @@ mod tests {
             let model = std::str::from_utf8(&files[&format!("assets/{ns}/models/rail/test_rail.{}", opt.model_format)]).unwrap();
             assert!(!model.contains("default.png"));
             if opt.target == "mtr4" {
-                let manifest: Value = serde_json::from_slice(&files[&format!("assets/{ns}/mtr_custom_resources.json")]).unwrap();
+                let manifest: Value = serde_json::from_slice(&files[MTR4_MANIFEST]).unwrap();
                 check_schema(&manifest["rails"][0], "railResource.json");
                 assert_eq!(manifest["rails"][0]["name"], rail.name);
                 assert_eq!(manifest["rails"][0]["repeatInterval"], json!(rail.repeat_interval));
@@ -2223,7 +2352,7 @@ mod tests {
             transform: Default::default(),
             part_transforms: BTreeMap::new(),
             render_stage: Default::default(),
-            part_render_stages: BTreeMap::new(),
+            part_render_stages: BTreeMap::new(), mtr4_parts: BTreeMap::new(), gangway: None, barrier: None,
             door_animations: BTreeMap::new(),
         });
         let train_hash = container
@@ -2268,7 +2397,7 @@ mod tests {
                 .unwrap();
             assert!(mcmeta.contains("Export Test"));
             assert!(archive
-                .by_name("assets/export_test/mtr_custom_resources.json")
+                .by_name(if options.target == "mtr4" { MTR4_MANIFEST } else { "assets/export_test/mtr_custom_resources.json" })
                 .is_ok());
         }
         drop(container);
@@ -2360,7 +2489,7 @@ mod tests {
                 transform: Default::default(),
                 part_transforms: BTreeMap::new(),
                 render_stage: Default::default(),
-                part_render_stages: BTreeMap::new(),
+                part_render_stages: BTreeMap::new(), mtr4_parts: BTreeMap::new(), gangway: None, barrier: None,
                 door_animations: BTreeMap::new(),
             };
             train.carriages[0].body_models.push(layer.clone());
@@ -2425,7 +2554,7 @@ mod tests {
             let opt=ExportOptions {bbmodel_format:choice.into(),..options("mtr4","mqo")};
             assert!(validate(&mut fixture.container,&opt).unwrap().is_empty());
             let path=fixture.root.join(format!("{choice}.zip"));export(&mut fixture.container,&path,&opt).unwrap();let first=fs::read(&path).unwrap();export(&mut fixture.container,&path,&opt).unwrap();assert_eq!(first,fs::read(&path).unwrap());
-            let files=unzip(&path);let ns=fixture.container.index.namespace.clone();let manifest=read_json(&files,&format!("assets/{ns}/mtr_custom_resources.json"));check_schema(&manifest,"customResources.json");
+            let files=unzip(&path);let manifest=read_json(&files, MTR4_MANIFEST);check_schema(&manifest,"customResources.json");
             for slot in ["models","bogie1Models"] {
                 let entry=&manifest["vehicles"][0][slot][0];check_schema(entry,"vehicleModel.json");
                 for key in ["modelResource","textureResource","modelPropertiesResource","positionDefinitionsResource"] {let(name,path)=entry[key].as_str().unwrap().split_once(':').unwrap();assert!(files.contains_key(&format!("assets/{name}/{path}")));}
@@ -2445,6 +2574,95 @@ mod tests {
         assert!(validate(&mut fixture.container,&ExportOptions {bbmodel_format:"obj".into(),..options("mtr4","obj")}).unwrap().is_empty());
         assert_eq!(asset.source_format,ModelFormat::Bbmodel);fixture.finish();
     }
+    #[test]
+    fn native_vehicle_behavior_and_custom_signs_share_the_runtime_manifest() {
+        use crate::domain::{DisplayOption, DisplayType, Mtr4Part, PartCondition};
+        let mut fixture = Fixture::new();
+        let mut visual_layer = fixture.train.carriages[0].body_models[0].clone();
+        visual_layer.id = "obj-body".into();
+        let asset = bbmodel_fixture(&mut fixture);
+        let texture = solid_png([0.25, 0.5, 0.75, 1.0]).unwrap();
+        let hash = fixture.container.put_blob(&texture, "image/png").unwrap();
+        let carriage = &mut fixture.train.carriages[0];
+        carriage.end_1.gangway = true;
+        let layer = &mut carriage.body_models[0];
+        layer.mtr4_parts.insert(asset.parts[0].id.clone(), Mtr4Part {
+            kind: PartKind::Display,
+            condition: PartCondition::OnRouteForwards,
+            positions: vec![[0.0, 1.5, 2.0]],
+            flipped_positions: vec![[0.0, 1.5, -2.0]],
+            display_type: DisplayType::NextStationMtr,
+            display_options: vec![DisplayOption::ScrollNormal],
+            opening_until: 750,
+            ..Default::default()
+        });
+        layer.gangway = Some(InterCarModel {
+            width: 1.5, height: 2.25, y_offset: 1.0, z_offset: 0.5,
+            textures: [Some(hash.clone()), None, None, None, None, None],
+        });
+        let collision_template = layer.clone();
+        for (id, kind) in [("native-floor", PartKind::Floor), ("native-doorway", PartKind::Doorway)] {
+            let mut collision_layer = collision_template.clone();
+            collision_layer.id = id.into();
+            collision_layer.gangway = None;
+            collision_layer.mtr4_parts.insert(asset.parts[0].id.clone(), Mtr4Part { kind, ..Default::default() });
+            carriage.body_models.push(collision_layer);
+        }
+        carriage.body_models.push(visual_layer);
+        fixture.save();
+        crate::content::append_document(&mut fixture.container, &SignDefinition {
+            id: "sign".into(), revision: 1, export_id: "entrance".into(), name: "Entrance".into(),
+            texture_hash: Some(hash), custom_text: "Entrance|Entry".into(),
+            flip_custom_text: true, flip_texture: false, small: true, background_color: "182F48".into(),
+        }).unwrap();
+        let output = fixture.root.join("behavior-sign.zip");
+        let native = ExportOptions { bbmodel_format: "bbmodel".into(), ..options("mtr4", "obj") };
+        export(&mut fixture.container, &output, &native).unwrap();
+        let files = unzip(&output);
+        let manifest = read_json(&files, MTR4_MANIFEST);
+        check_schema(&manifest, "customResources.json");
+        assert!(manifest["vehicles"][0]["hasGangway1"].as_bool().unwrap());
+        let model = &manifest["vehicles"][0]["models"][0];
+        let models = manifest["vehicles"][0]["models"].as_array().unwrap();
+        let mut contains_obj = false;
+        let mut native_kinds = Vec::new();
+        for model in models {
+            let path = model["modelResource"].as_str().unwrap();
+            if path.ends_with(".obj") { contains_obj = true; }
+            if path.ends_with(".bbmodel") {
+                let properties = read_json(&files, &resource_path(model["modelPropertiesResource"].as_str().unwrap()));
+                native_kinds.push(properties["parts"][0]["type"].clone());
+            }
+        }
+        assert!(contains_obj);
+        assert_eq!(json!(native_kinds), json!(["DISPLAY", "FLOOR", "DOORWAY"]));
+        let properties = read_json(&files, &resource_path(model["modelPropertiesResource"].as_str().unwrap()));
+        let definitions = read_json(&files, &resource_path(model["positionDefinitionsResource"].as_str().unwrap()));
+        let part = &properties["parts"][0];
+        assert_eq!(part["type"], "DISPLAY");
+        assert_eq!(part["condition"], "ON_ROUTE_FORWARDS");
+        assert_eq!(part["displayType"], "NEXT_STATION_MTR");
+        assert_eq!(part["displayOptions"], json!(["SCROLL_NORMAL"]));
+        assert_eq!(part["renderUntilOpeningDoorTime"], 750);
+        assert_eq!(part["positionDefinitions"][0], definitions["positionDefinitions"][1]["name"]);
+        assert_eq!(definitions["positionDefinitions"][1]["positions"][0]["y"], 1.5);
+        assert_eq!(definitions["positionDefinitions"][1]["positionsFlipped"][0]["z"], -2.0);
+        assert_eq!(properties["gangwayWidth"], 1.5);
+        assert!(files.contains_key(&resource_path(properties["gangwayInnerSideResource"].as_str().unwrap())));
+        let sign = &manifest["signs"][0];
+        assert_eq!(sign["customText"], "Entrance|Entry");
+        assert_eq!(sign["backgroundColor"], "182F48");
+        assert_eq!(files[&resource_path(sign["textureResource"].as_str().unwrap())], texture);
+        let converted = validate(&mut fixture.container, &options("mtr4", "obj")).unwrap();
+        assert!(converted.iter().any(|issue| issue.field.as_deref() == Some("models.partBehavior")));
+        fixture.container.index.content.retain(|entry| entry.kind == "sign");
+        export(&mut fixture.container, &output, &options("mtr4", "obj")).unwrap();
+        let sign_only = read_json(&unzip(&output), MTR4_MANIFEST);
+        assert_eq!(sign_only["signs"].as_array().unwrap().len(), 1);
+        assert!(sign_only["vehicles"].as_array().unwrap().is_empty());
+        fixture.finish();
+    }
+
     #[test]
     fn native_mtr3_bbmodel_uses_one_model_and_atlas_with_bogie_offsets_and_part_rules() {
         let mut fixture=Fixture::new();let asset=bbmodel_fixture(&mut fixture);let id=asset.parts[0].id.clone();
@@ -2479,7 +2697,7 @@ mod tests {
         fixture.container.index.content.push(ContentEntry {id:other.id.clone(),kind:"train".into(),name:other.name.clone(),file:"other.json".into(),updated_at:0,resources:vec![hash]});fixture.container.commit().unwrap();
         let opt=ExportOptions {bbmodel_format:"bbmodel".into(),..options("mtr3_nte","obj")};assert!(validate(&mut fixture.container,&opt).unwrap().is_empty());
         let path=fixture.root.join("mixed-project.zip");export(&mut fixture.container,&path,&opt).unwrap();let files=unzip(&path);
-        let manifest=read_json(&files,&format!("assets/{}/mtr_custom_resources.json",fixture.container.index.namespace));
+        let manifest=read_json(&files, &format!("assets/{}/mtr_custom_resources.json", fixture.container.index.namespace));
         assert!(manifest["custom_trains"]["train"]["model"].as_str().unwrap().ends_with(".bbmodel"));
         assert!(manifest["custom_trains"]["obj_train"]["model"].as_str().unwrap().contains(".obj|"));fixture.finish();
     }
@@ -2687,7 +2905,8 @@ mod tests {
                     }
                 }
             }
-            let manifest = read_json(&files, "assets/export_test/mtr_custom_resources.json");
+            let manifest_path = if option.target == "mtr4" { MTR4_MANIFEST } else { "assets/export_test/mtr_custom_resources.json" };
+            let manifest = read_json(&files, manifest_path);
             if option.target == "mtr4" {
                 check_schema(&manifest, "customResources.json");
                 let vehicle = &manifest["vehicles"][0];

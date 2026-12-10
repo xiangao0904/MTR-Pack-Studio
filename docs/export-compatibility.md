@@ -2,6 +2,12 @@
 
 The exporters target MTR 4.0.5 on Minecraft 1.20.4 and MTR 3 with Nemo's Transit Expansion (NTE) on the Minecraft versions listed in the export dialog. Editor preview consists are not game train configurations and never affect exported resources.
 
+MTR 4 registers vehicles, rails, decorative objects and custom signs from `assets/mtr/mtr_custom_resources.json`. The referenced files stay in the project namespace.
+
+### MTR 4 vehicle interaction regions
+
+Add a BBMODEL layer with cuboids for walkable floors, boarding doorways or in-vehicle displays. Assign each cuboid group its role in the model inspector and select **Keep BBMODEL** at export. A carriage can use OBJ or MQO for its visible body and interior in the same pack. The runtime builds the floor and doorway regions from the cuboid layer and reads display faces from the same native format. [MTR game demonstration](https://www.youtube.com/watch?v=QBKQjxsNCUA) · [MTR 4.0.5 vehicle renderer](https://github.com/Minecraft-Transit-Railway/Minecraft-Transit-Railway/blob/c7199b24917f6d26e13216769725180ca06a69b5/fabric/src/main/java/org/mtr/mod/render/DynamicVehicleModel.java)
+
 ## Upstream evidence
 
 - MTR 4.0.5: [commit c7199b24917f6d26e13216769725180ca06a69b5](https://github.com/Minecraft-Transit-Railway/Minecraft-Transit-Railway/tree/c7199b24917f6d26e13216769725180ca06a69b5). The `gradle.properties` at this revision declares version 4.0.5 and Minecraft 1.20.4. Unmodified resource schemas used by the contract tests live in `src-tauri/tests/fixtures/mtr4-4.0.5/`, with the upstream MIT license.

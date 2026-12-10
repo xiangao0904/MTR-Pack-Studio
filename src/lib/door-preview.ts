@@ -1,7 +1,14 @@
-export const doorPresets = ['standard', 'standardSlow', 'constant', 'plugFast', 'plugSlow'] as const
+export const doorPresets = [
+  'standard', 'standardSlow', 'constant', 'plugFast', 'plugSlow',
+  'plugSlow2', 'plugSlow3', 'bouncy1', 'bouncy2', 'mlr', 'r179', 'r211',
+] as const
 export type DoorPreset = typeof doorPresets[number]
 export type DoorDirection = 'opening' | 'closing'
 export type DoorSide = 'left' | 'right'
+
+export function isPlugDoor(preset: DoorPreset) {
+  return preset === 'plugFast' || preset === 'plugSlow' || preset === 'plugSlow2' || preset === 'plugSlow3'
+}
 
 export interface DoorAnimation {
   side: DoorSide
@@ -55,6 +62,44 @@ export function doorOffset(
         z = time > 0.2 ? smooth(stop, distance, 0.2, 0.5, time) : smooth(0, stop, 0, 0.1, time)
       }
       break
+    case 'plugSlow2':
+    case 'plugSlow3': {
+      const halfDuration = preset === 'plugSlow2' ? 0.75 : 1
+      x = outward * clampDoorProgress(time / 0.05)
+      z = smooth(-distance, distance, -halfDuration, halfDuration, time)
+      break
+    }
+    case 'bouncy1':
+      if (direction === 'opening') {
+        z = time > 0.4 ? smooth(distance - 1 / 16, distance - 0.5 / 16, 0.4, 0.5, time)
+          : smooth(-distance + 1 / 16, distance - 1 / 16, -0.4, 0.4, time)
+      } else if (time > 0.2) z = smooth(1 / 16, distance - 0.5 / 16, 0.2, 0.5, time)
+      else if (time > 0.1) z = smooth(1.5 / 16, 1 / 16, 0.1, 0.2, time)
+      else z = smooth(-1.5 / 16, 1.5 / 16, -0.1, 0.1, time)
+      break
+    case 'bouncy2':
+      if (direction === 'opening') {
+        z = time > 0.4 ? smooth(distance - 0.5 / 16, distance, 0.4, 0.5, time)
+          : smooth(-distance + 0.5 / 16, distance - 0.5 / 16, -0.4, 0.4, time)
+      } else if (time > 0.3) z = smooth(1 / 16, distance, 0.3, 0.5, time)
+      else if (time > 0.1) z = smooth(3 / 16, 1 / 16, 0.1, 0.3, time)
+      else z = smooth(-3 / 16, 3 / 16, -0.1, 0.1, time)
+      break
+    case 'r179':
+      if (direction === 'opening') {
+        z = time > 0.4 ? smooth(distance - 1 / 16, distance - 0.5 / 16, 0.4, 0.6, time)
+          : smooth(-distance + 1 / 16, distance - 1 / 16, -0.4, 0.4, time)
+      } else z = time > 0.2 ? smooth(1 / 16, distance - 0.5 / 16, 0.2, 0.6, time)
+        : smooth(-1.5 / 16, 1.5 / 16, -0.4, 0.4, time)
+      break
+    case 'mlr':
+    case 'r211':
+      if (direction === 'opening' || preset === 'r211') {
+        z = distance * clampDoorProgress((time - 0.2) / 0.5)
+      } else if (time > 0.25) z = Math.min((time - 0.25) * 2 * distance + 2.5 / 16, distance)
+      else if (time > 0.2) z = smooth(1.5 / 16, 3.5 / 16, 0.2, 0.3, time)
+      else z = (1.5 / 16) * Math.min(time / 0.1, 1)
+      break
     case 'plugFast':
       x = outward * clampDoorProgress(time / 0.05)
       z = Math.max(0, smooth(-distance, distance, -0.5, 0.5, time))
@@ -70,6 +115,6 @@ export function doorOffset(
   }
   return {
     x: side === 'left' ? x : -x,
-    z: longitudinal === 0 ? 0 : Math.sign(longitudinal) * z,
+    z: longitudinal === 0 ? 0 : Math.sign(longitudinal) * Math.abs(z),
   }
 }

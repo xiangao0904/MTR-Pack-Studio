@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Pause, Play } from '@lucide/vue'
 import { t } from '../i18n'
 import {
-  clampDoorProgress, doorOffset, doorPresets,
+  clampDoorProgress, doorOffset, doorPresets, isPlugDoor,
   type DoorAnimation, type DoorDirection, type DoorPreset, type DoorPreviewOffset, type DoorPreviewTarget, type DoorSide,
 } from '../lib/door-preview'
 import type { ModelLayer } from '../lib/projects'
@@ -150,7 +150,7 @@ onBeforeUnmount(stop)
           </label>
           <label>{{ t('doorSide') }}<select :value="selectedDoor.side" @change="updateDoor({ side: ($event.target as HTMLSelectElement).value as DoorSide })"><option value="left">{{ t('left') }}</option><option value="right">{{ t('right') }}</option></select></label>
           <label>{{ t('preset') }}<select :value="selectedDoor.preset" @change="updateDoor({ preset: ($event.target as HTMLSelectElement).value as DoorPreset })"><option v-for="preset in doorPresets" :key="preset" :value="preset">{{ t(preset) }}</option></select></label>
-          <label v-if="selectedDoor.preset === 'plugFast' || selectedDoor.preset === 'plugSlow'">{{ t('doorOutward') }}<input type="number" step="0.01" min="0" :value="selectedDoor.outward" :data-editor-history-value="selectedDoor.outward" @change="updateDistance('outward', $event)" /></label>
+          <label v-if="isPlugDoor(selectedDoor.preset)">{{ t('doorOutward') }}<input type="number" step="0.01" min="0" :value="selectedDoor.outward" :data-editor-history-value="selectedDoor.outward" @change="updateDistance('outward', $event)" /></label>
           <label>{{ t('doorTravel') }}<input type="number" step="0.01" :value="selectedDoor.longitudinal" :data-editor-history-value="selectedDoor.longitudinal" @change="updateDistance('longitudinal', $event)" /></label>
         </template>
       </section>

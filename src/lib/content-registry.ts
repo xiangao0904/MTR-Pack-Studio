@@ -1,7 +1,7 @@
-import { Monitor, TrainFront, TrainTrack, TreePine } from '@lucide/vue'
+import { Monitor, TrainFront, TrainTrack, TreePine, Signpost } from '@lucide/vue'
 import { defineAsyncComponent, type Component } from 'vue'
 import type { MessageKey } from '../i18n'
-import { createEyeCandy, createRail, createTrain, type ContentEntry } from './projects'
+import { createEyeCandy, createRail, createSign, createTrain, type ContentEntry } from './projects'
 
 interface ContentType {
   kind: string
@@ -52,6 +52,14 @@ export const contentTypes = [
     emptyTitle: 'noEyeCandy', emptyHint: 'eyeCandyEmpty',
     createLabel: 'newEyeCandy', createAction: 'createEyeCandy', nameLabel: 'eyeCandyName',
     namePlaceholder: 'eyeCandyNamePlaceholder', create: createEyeCandy, deletable: false,
+  },
+  {
+    kind: 'sign', section: 'signs', status: 'editable',
+    label: 'signs', heading: 'signs', hint: 'signHint', icon: Signpost,
+    editor: defineAsyncComponent(() => import('../components/SignEditor.vue')), editorHint: 'signHint',
+    emptyTitle: 'noContent', emptyHint: 'signEmpty',
+    createLabel: 'newSign', createAction: 'createSign', nameLabel: 'signName',
+    namePlaceholder: 'signPlaceholder', create: createSign, deletable: true,
   },
   {
     kind: 'pids', section: 'pids', status: 'planned',

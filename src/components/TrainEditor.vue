@@ -24,6 +24,9 @@ import {
   type LegacyTrainPreviewRequest, type LegacyTrainSlot, type ModelLayer, type RailDefinition,
   type TrainDefinition, type ValidationIssue,
 } from '../lib/projects'
+import Mtr4PartEditor from './Mtr4PartEditor.vue'
+import InterCarModelEditor from './InterCarModelEditor.vue'
+import { newInterCarModel, type Mtr4Part } from '../lib/mtr4-vehicle'
 import { chooseModelImport, chooseTextureImport, useAssetChoices } from '../lib/asset-workflow'
 import { setMaterialTexture } from '../lib/model-material'
 import { arrangeConsist, arrangeLegacyConsist, matchesPlacement } from '../lib/train-preview'
@@ -191,6 +194,36 @@ const layers = computed(() => carriage.value ? [...carriage.value.bodyModels, ..
 const selectedLayer = computed(() => layers.value.find(item => item.id === selectedLayerId.value))
 const selectedAsset = computed(() => selectedLayer.value ? assets.value[selectedLayer.value.assetId] : undefined)
 const selectedPartIds = computed(() => partSelectionIds(selectedAsset.value?.parts, selectedPartId.value))
+const partBehaviorId = computed(() => selectedPartIds.value.length === 1 ? selectedPartIds.value[0] : undefined)
+function updatePartBehavior(patch?: Mtr4Part) {
+  const layer = selectedLayer.value
+  const id = partBehaviorId.value
+  if (!layer || !id) return
+  if (!patch) {
+    delete layer.mtr4Parts?.[id]
+    return
+  }
+  const behaviors = layer.mtr4Parts ||= {}
+  behaviors[id] = { ...behaviors[id], ...patch }
+}
+const interCarTypes = [
+  { key: 'gangway', label: 'gangwayModel' }, { key: 'barrier', label: 'barrierModel' },
+] as const
+async function importInterCarTexture(key: typeof interCarTypes[number]['key'], index: number) {
+  const layer = selectedLayer.value
+  if (!layer || importing.value) return
+  importing.value = true
+  try {
+    const hash = await chooseTextureImport(flushEdits)
+    const model = layer[key]
+    if (hash && model) {
+      model.textures[index] = hash
+      await flushEdits()
+      await loadAssetChoices('texture')
+    }
+  } catch (cause) { session.report(cause) }
+  finally { importing.value = false }
+}
 const selectedDoorTarget = computed<DoorPreviewTarget | undefined>(() => {
   const layer = selectedLayer.value
   const part = selectedAsset.value?.parts.find(item => item.id === selectedPartId.value)
@@ -1085,7 +1118,19 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
               </div>
             </fieldset>
             <label class="switch-row"><span>{{ t('frontGangway') }}</span><input v-model="carriage.end1.gangway" type="checkbox" /></label><label class="switch-row"><span>{{ t('rearGangway') }}</span><input v-model="carriage.end2.gangway" type="checkbox" /></label><label class="switch-row"><span>{{ t('frontBarrier') }}</span><input v-model="carriage.end1.barrier" type="checkbox" /></label><label class="switch-row"><span>{{ t('rearBarrier') }}</span><input v-model="carriage.end2.barrier" type="checkbox" /></label></section></template>
-          <template v-else-if="tab==='models' && carriage"><section v-if="selectedLayer" class="inspector-section"><h2>{{ t('renderStage') }}</h2><p class="inspector-hint">{{ t('renderStageHint') }}</p><label>{{ t('modelLayer') }}<select :value="selectedLayer.renderStage || 'EXTERIOR'" @change="selectedLayer.renderStage=($event.target as HTMLSelectElement).value as RenderStage"><option v-for="stage in renderStages" :key="stage.value" :value="stage.value">{{ stage.label }}</option></select></label><label v-if="selectedPartId">{{ t('parts') }}<select :value="selectedPartRenderStage" @change="setPartRenderStage(($event.target as HTMLSelectElement).value)"><option v-if="selectedPartRenderStage === 'mixed'" value="mixed" disabled>{{ t('mixedPartSettings') }}</option><option value="">{{ t('inheritRenderStage') }}</option><option v-for="stage in renderStages" :key="stage.value" :value="stage.value">{{ stage.label }}</option></select></label><label class="switch-row"><span>{{ t('vehicleLights') }}</span><input v-model="vehicleLightsOn" type="checkbox" /></label></section><section v-for="group in slotGroups" :key="group.key" class="model-card"><div class="model-card-head"><h2>{{ group.label }}</h2><button :disabled="importing" @click="addModel(group.key)"><Upload :size="14" />{{ t('importNewModel') }}</button><button :disabled="importing" @click="openAssetPicker({kind:'model',slot:group.key})">{{ t('chooseFromLibrary') }}</button></div><div v-if="!group.layers.length" class="empty-slot"><FileBox :size="22" /><span>{{ t('noModelAssigned') }}</span></div><div v-for="layer in group.layers" :key="layer.id" :class="['model-layer-card',{active:layer.id===selectedLayerId}]" @click="selectLayer(layer)"><div class="layer-title"><button :aria-label="`${t('toggleVisibility')} ${layer.name}`" @click.stop="toggleVisibility(layer.id)"><component :is="layer.visible?Eye:EyeOff" :size="15" /></button><span><input v-model="layer.name" :aria-label="t('fieldName')" @click.stop /><small>{{ assets[layer.assetId]?.sourceFormat?.toUpperCase() }}</small></span><ChevronRight :size="15" /></div><label class="switch-row"><span><Eye :size="15" />{{ t('visible') }}</span><input :checked="layer.visible" type="checkbox" @change="toggleVisibility(layer.id)" /></label><label class="model-file">{{ t('modelFile') }}<input readonly :value="assets[layer.assetId]?.name || layer.name" /></label><label class="switch-row"><span>{{ t('flipV') }}</span><input v-model="layer.flipTextureV" type="checkbox" /></label><div class="layer-actions"><button @click.stop="addModel(group.key,layer)">{{ t('replaceModel') }}</button><button @click.stop="openAssetPicker({kind:'model',slot:group.key,replace:layer})">{{ t('chooseFromLibrary') }}</button><button :title="t('delete')" @click.stop="removeLayer(layer)"><Trash2 :size="13" /></button></div><button class="binding-row" @click.stop="selectedLayerId=layer.id;treeTab='materials'"><span>{{ t('materialBindings') }}</span><span>{{ assets[layer.assetId]?.materials?.length || 0 }} <ChevronRight :size="14" /></span></button><div v-if="assets[layer.assetId]?.warnings.length" class="inline-warning"><AlertTriangle :size="14" />{{ assets[layer.assetId]?.warnings[0] }}</div></div></section></template>
+          <template v-else-if="tab==='models' && carriage"><section v-if="selectedLayer" class="inspector-section"><h2>{{ t('renderStage') }}</h2><p class="inspector-hint">{{ t('renderStageHint') }}</p><label>{{ t('modelLayer') }}<select :value="selectedLayer.renderStage || 'EXTERIOR'" @change="selectedLayer.renderStage=($event.target as HTMLSelectElement).value as RenderStage"><option v-for="stage in renderStages" :key="stage.value" :value="stage.value">{{ stage.label }}</option></select></label><label v-if="selectedPartId">{{ t('parts') }}<select :value="selectedPartRenderStage" @change="setPartRenderStage(($event.target as HTMLSelectElement).value)"><option v-if="selectedPartRenderStage === 'mixed'" value="mixed" disabled>{{ t('mixedPartSettings') }}</option><option value="">{{ t('inheritRenderStage') }}</option><option v-for="stage in renderStages" :key="stage.value" :value="stage.value">{{ stage.label }}</option></select></label><label class="switch-row"><span>{{ t('vehicleLights') }}</span><input v-model="vehicleLightsOn" type="checkbox" /></label></section>
+            <Mtr4PartEditor v-if="selectedLayer && partBehaviorId" :key="selectedLayer.id + partBehaviorId"
+              :behavior="selectedLayer.mtr4Parts?.[partBehaviorId]" :native-model="selectedAsset?.sourceFormat === 'bbmodel'"
+              @update="updatePartBehavior" @reset="updatePartBehavior()" />
+            <template v-if="selectedLayer && carriage.bodyModels.some(layer => layer.id === selectedLayer?.id)">
+              <InterCarModelEditor v-for="{ key, label } in interCarTypes" :key="key" :label="label"
+                :model="selectedLayer[key]" :textures="textureChoices"
+                @toggle="selectedLayer[key] = selectedLayer[key] ? undefined : newInterCarModel()"
+                @load="loadAssetChoices('texture')" @import="index => importInterCarTexture(key, index)"
+                @texture="(index, hash) => { const model = selectedLayer?.[key]; if (model) model.textures[index] = hash }"
+                @dimension="(field, value) => { const model = selectedLayer?.[key]; if (model) model[field] = value }" />
+            </template>
+            <section v-for="group in slotGroups" :key="group.key" class="model-card"><div class="model-card-head"><h2>{{ group.label }}</h2><button :disabled="importing" @click="addModel(group.key)"><Upload :size="14" />{{ t('importNewModel') }}</button><button :disabled="importing" @click="openAssetPicker({kind:'model',slot:group.key})">{{ t('chooseFromLibrary') }}</button></div><div v-if="!group.layers.length" class="empty-slot"><FileBox :size="22" /><span>{{ t('noModelAssigned') }}</span></div><div v-for="layer in group.layers" :key="layer.id" :class="['model-layer-card',{active:layer.id===selectedLayerId}]" @click="selectLayer(layer)"><div class="layer-title"><button :aria-label="`${t('toggleVisibility')} ${layer.name}`" @click.stop="toggleVisibility(layer.id)"><component :is="layer.visible?Eye:EyeOff" :size="15" /></button><span><input v-model="layer.name" :aria-label="t('fieldName')" @click.stop /><small>{{ assets[layer.assetId]?.sourceFormat?.toUpperCase() }}</small></span><ChevronRight :size="15" /></div><label class="switch-row"><span><Eye :size="15" />{{ t('visible') }}</span><input :checked="layer.visible" type="checkbox" @change="toggleVisibility(layer.id)" /></label><label class="model-file">{{ t('modelFile') }}<input readonly :value="assets[layer.assetId]?.name || layer.name" /></label><label class="switch-row"><span>{{ t('flipV') }}</span><input v-model="layer.flipTextureV" type="checkbox" /></label><div class="layer-actions"><button @click.stop="addModel(group.key,layer)">{{ t('replaceModel') }}</button><button @click.stop="openAssetPicker({kind:'model',slot:group.key,replace:layer})">{{ t('chooseFromLibrary') }}</button><button :title="t('delete')" @click.stop="removeLayer(layer)"><Trash2 :size="13" /></button></div><button class="binding-row" @click.stop="selectedLayerId=layer.id;treeTab='materials'"><span>{{ t('materialBindings') }}</span><span>{{ assets[layer.assetId]?.materials?.length || 0 }} <ChevronRight :size="14" /></span></button><div v-if="assets[layer.assetId]?.warnings.length" class="inline-warning"><AlertTriangle :size="14" />{{ assets[layer.assetId]?.warnings[0] }}</div></div></section></template>
           <template v-else-if="tab==='placement'"><label v-if="selectedPartId" class="switch-row"><span>{{ t('overridePlacement') }}</span><input type="checkbox" :checked="selectedPartRuleCount === selectedPartIds.length" :indeterminate="selectedPartRuleCount > 0 && selectedPartRuleCount < selectedPartIds.length" @change="setPartOverride(($event.target as HTMLInputElement).checked)" /></label><p v-if="selectedPartId&&!placementRule" class="inspector-hint">{{ t('inheritsPlacement') }}</p><section v-if="placementRule" class="inspector-section"><h2>{{ selectedPartId ? t('partPlacement') : t('carriagePlacement') }}</h2><p class="inspector-hint">{{ selectedPartId ? t('partPlacementHint') : t('carriagePlacementHint') }}</p><label>{{ t('preset') }}<select :value="placementRule.preset" @change="editPlacement('preset',($event.target as HTMLSelectElement).value as CarPlacementRule['preset'])"><option value="all">{{ t('allCars') }}</option><option value="first">{{ t('firstCar') }}</option><option value="last">{{ t('lastCar') }}</option><option value="odd">{{ t('oddCars') }}</option><option value="even">{{ t('evenCars') }}</option><option value="every">{{ t('everyCars') }}</option><option value="custom">{{ t('custom') }}</option></select></label><div v-if="placementRule.preset==='every'" class="field-grid"><label>{{ t('interval') }}<input :value="placementRule.every" @input="editPlacement('every',($event.target as HTMLInputElement).valueAsNumber || undefined)" type="number" min="1" /></label><label>{{ t('offset') }}<input :value="placementRule.offset" @input="editPlacement('offset',($event.target as HTMLInputElement).valueAsNumber || 0)" type="number" /></label></div><template v-if="placementRule.preset==='custom'"><p class="inspector-hint">{{ t('advancedPlacementHint') }}</p><label>{{ t('whitelist') }}<input :value="placementRule.whitelist" @input="editPlacement('whitelist',($event.target as HTMLInputElement).value)" placeholder="1,-1,%2" /></label><label>{{ t('blacklist') }}<input :value="placementRule.blacklist" @input="editPlacement('blacklist',($event.target as HTMLInputElement).value)" placeholder="2,%4" /></label></template></section></template>
         </div>
         </div>

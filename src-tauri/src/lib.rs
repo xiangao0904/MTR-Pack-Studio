@@ -14,7 +14,7 @@ mod workflow_tests;
 
 use container::{has_project_magic, is_project_path, Container, ContentEntry};
 use content::{append_document, check_revision, commit_edit, entry_index, next_revision, read_document, write_document, ContentDocument, RevisionCheck};
-use domain::{AssetDefinition, AssetDependency, MaterialBinding, ModelLayer, EyeCandyDefinition, RailDefinition, TrainDefinition};
+use domain::{AssetDefinition, AssetDependency, MaterialBinding, ModelLayer, EyeCandyDefinition, RailDefinition, SignDefinition, TrainDefinition};
 use model::ImportAnalysis;
 use exporter::{ExportOptions, ExportReport, ValidationIssue};
 use serde::{Deserialize, Serialize};
@@ -325,6 +325,57 @@ fn resolve_preview_poses(layers: Vec<model_pose::PreviewPoseInput>) -> Result<Ve
         .map_err(|_| "previewModelTransformInvalid".into())
 }
 
+#[tauri::command]
+fn create_sign(state: State<AppState>, name: String, export_id: String) -> Result<ContentEntry, String> {
+    let mut active = state.active.lock().map_err(|e| e.to_string())?;
+    let container = &mut active.as_mut().ok_or("No project is open.")?.container;
+    let name = validate_project_name(&name)?.to_string();
+    let base = validate_resource_id(&export_id)?.to_string();
+    let signs = content::load_for_export::<SignDefinition>(container)?;
+    let export_id = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}_{n}")))
+        .find(|id| signs.iter().all(|sign| sign.export_id != *id)).unwrap();
+    let sign = SignDefinition {
+        id: Uuid::new_v4().to_string(), revision: 1, name, export_id, texture_hash: None,
+        custom_text: String::new(), flip_custom_text: false, flip_texture: false,
+        small: false, background_color: String::new(),
+    };
+    commit_edit(container, |container| append_document(container, &sign))
+}
+
+#[tauri::command]
+fn get_sign(state: State<AppState>, sign_id: String) -> Result<SignDefinition, String> {
+    let mut active = state.active.lock().map_err(|e| e.to_string())?;
+    let container = &mut active.as_mut().ok_or("No project is open.")?.container;
+    let index = entry_index::<SignDefinition>(container, &sign_id)?;
+    read_document(container, index)
+}
+
+#[tauri::command]
+fn update_sign(state: State<AppState>, mut sign: SignDefinition, expected_revision: u64) -> Result<SignDefinition, String> {
+    let mut active = state.active.lock().map_err(|e| e.to_string())?;
+    let container = &mut active.as_mut().ok_or("No project is open.")?.container;
+    let index = entry_index::<SignDefinition>(container, &sign.id)?;
+    let current = read_document::<SignDefinition>(container, index)?;
+    check_revision(&current, Some(expected_revision), RevisionCheck::Save)?;
+    sign.name = validate_project_name(&sign.name)?.to_string();
+    sign.export_id = validate_resource_id(&sign.export_id)?.to_string();
+    if content::load_for_export::<SignDefinition>(container)?.iter()
+        .any(|other| other.id != sign.id && other.export_id == sign.export_id) {
+        return Err("A sign with this export ID already exists.".into());
+    }
+    sign.revision = next_revision(&current)?;
+    commit_edit(container, |container| write_document(container, index, &sign))?;
+    Ok(sign)
+}
+
+#[tauri::command]
+fn delete_sign(state: State<AppState>, sign_id: String) -> Result<(), String> {
+    let mut active = state.active.lock().map_err(|e| e.to_string())?;
+    let container = &mut active.as_mut().ok_or("No project is open.")?.container;
+    let index = entry_index::<SignDefinition>(container, &sign_id)?;
+    commit_edit(container, |container| { container.index.content.remove(index); Ok(()) })
+}
+
 fn create_eye_candy_into(container: &mut Container, name: &str, export_id: &str) -> Result<ContentEntry, String> {
     let name = name.trim(); validate_project_name(name)?; let export_id = validate_resource_id(export_id)?;
     if container.index.content.iter().any(|entry| entry.kind == "eye_candy" && entry.name.eq_ignore_ascii_case(name)) { return Err("An eye candy with this name already exists.".into()); }
@@ -430,6 +481,7 @@ fn replace_layer_asset(layer: &mut ModelLayer, asset: &AssetDefinition, material
     layer.material_bindings.retain(|binding| material_ids.contains(&binding.material_id));
     layer.hidden_parts.retain(|id| parts.contains(id));
     layer.part_transforms.retain(|id, _| parts.contains(id));
+    layer.mtr4_parts.retain(|id, _| parts.contains(id));
     layer.part_render_stages.retain(|id, _| parts.contains(id));
     layer.part_rules.retain(|id, _| parts.contains(id));
     layer.door_animations.retain(|id, _| parts.contains(id));
@@ -761,7 +813,7 @@ fn edit_train_model(
 }
 
 fn new_model_layer(asset: &AssetDefinition) -> ModelLayer {
-    ModelLayer { id: Uuid::new_v4().to_string(), name: asset.name.clone(), asset_id: asset.id.clone(), flip_texture_v: false, visible: true, material_bindings: Vec::new(), part_rules: Default::default(), hidden_parts: Vec::new(), transform: Default::default(), part_transforms: Default::default(), render_stage: Default::default(), part_render_stages: Default::default(), door_animations: Default::default() }
+    ModelLayer { id: Uuid::new_v4().to_string(), name: asset.name.clone(), asset_id: asset.id.clone(), flip_texture_v: false, visible: true, material_bindings: Vec::new(), part_rules: Default::default(), hidden_parts: Vec::new(), transform: Default::default(), part_transforms: Default::default(), render_stage: Default::default(), part_render_stages: Default::default(), door_animations: Default::default(), mtr4_parts: Default::default(), gangway: None, barrier: None }
 }
 
 fn import_model_asset_into(container: &mut Container, path: &Path, dependency_overrides: &std::collections::BTreeMap<String, String>) -> Result<AssetDefinition, String> {
@@ -879,10 +931,16 @@ fn asset_catalog(container: &mut Container) -> Result<AssetCatalog, String> {
     visit_content_layers(container, |prefix, layer| {
         let label = format!("{prefix} / {}", layer.name);
         model_refs.entry(layer.asset_id.clone()).or_default().push(label.clone());
-        for hash in layer.material_bindings.iter().flat_map(MaterialBinding::texture_hashes) {
+        for hash in layer.material_bindings.iter().flat_map(MaterialBinding::texture_hashes)
+            .chain(layer.gangway.iter().chain(layer.barrier.iter()).flat_map(|model| model.textures.iter().flatten())) {
             texture_refs.entry(hash.clone()).or_default().push(label.clone());
         }
     })?;
+    for sign in content::load_for_export::<SignDefinition>(container)? {
+        if let Some(hash) = sign.texture_hash {
+            texture_refs.entry(hash).or_default().push(sign.name);
+        }
+    }
     let mut names = container.index.texture_names.clone();
     let mut models = Vec::new();
     for (id, hash) in container.index.assets.clone() {
@@ -1327,6 +1385,7 @@ pub fn run() {
             legacy_train_slots,
             resolve_preview_poses,
             has_train_bbmodels,
+            create_sign, get_sign, update_sign, delete_sign,
             create_eye_candy, get_eye_candy, update_eye_candy, delete_eye_candy, import_eye_candy_model, attach_eye_candy_model,
             create_rail, get_rail, update_rail, delete_rail, import_rail_model, import_default_rail_model,
             create_train,

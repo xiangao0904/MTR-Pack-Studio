@@ -136,7 +136,18 @@ async function submitExport() {
   } catch (cause) { error.value = cause instanceof Error ? cause.message : String(cause) } finally { exportBusy.value = false }
 }
 function exportIssueMessage(issue: ValidationIssue) {
+  if (issue.signId) {
+    switch (issue.field) {
+      case 'target': return t('signRequiresMtr4')
+      case 'textureHash': return t('signTextureRequired')
+      case 'backgroundColor': return t('signColorInvalid')
+      case 'exportId': return t('signInvalid')
+    }
+  }
   switch (issue.field) {
+    case 'models.partBehavior': return t('displayNativeHint')
+    case 'models.mtr4Settings': return t('mtr4SettingsOnly')
+    case 'models.interCar': return t('interCarInvalid')
     case 'models.renderStage.nteRequiresObj': return t('nteExteriorTranslucencyRequiresObj')
     case 'models.doorAnimations.mtr3BaseAnimation': return t('mtr3DoorBaseAnimation')
     case 'models.doorAnimations.mtr3SharedTravel': return t('mtr3DoorSharedTravel')
