@@ -1,4 +1,10 @@
 export const partKinds = ['NORMAL', 'DISPLAY', 'FLOOR', 'DOORWAY', 'WEATHER_COVER'] as const
+export const specialPartStyles = {
+  FLOOR: { color: '#54d7a1', label: 'partFloor' },
+  DOORWAY: { color: '#ffc265', label: 'partDoorway' },
+  WEATHER_COVER: { color: '#65b9ff', label: 'partWeatherCover' },
+  DISPLAY: { color: '#e698ff', label: 'partDisplay' },
+} as const
 export const partConditions = [
   'NORMAL', 'AT_DEPOT', 'ON_ROUTE_FORWARDS', 'ON_ROUTE_BACKWARDS', 'DOORS_CLOSED', 'DOORS_OPENED',
   'CHRISTMAS_LIGHT_RED', 'CHRISTMAS_LIGHT_YELLOW', 'CHRISTMAS_LIGHT_GREEN', 'CHRISTMAS_LIGHT_BLUE',
@@ -51,6 +57,23 @@ export function editPartBehaviors(behaviors: Record<string, Mtr4Part> | undefine
     else delete updated[id]
   }
   return Object.keys(updated).length ? updated : undefined
+}
+
+export function specialPartInstances(part: Mtr4Part, nativeModel: boolean) {
+  const positions = part.positions ?? []
+  const flipped = part.flippedPositions ?? []
+  if (!positions.length && !flipped.length) return [{ offset: [0, 0, 0] as PartPosition, flipped: false }]
+
+  function place([x, y, z]: PartPosition, mirrored: boolean) {
+    // BBMODEL boxes and regions from the OBJ/MQO reader apply native offsets differently.
+    const offset: PartPosition = [
+      (nativeModel && !mirrored ? -x : x) / 16,
+      (nativeModel ? y : -y) / 16,
+      (!nativeModel && mirrored ? z : -z) / 16,
+    ]
+    return { offset, flipped: mirrored }
+  }
+  return [...positions.map(point => place(point, false)), ...flipped.map(point => place(point, true))]
 }
 
 export function newInterCarModel(): InterCarModel {

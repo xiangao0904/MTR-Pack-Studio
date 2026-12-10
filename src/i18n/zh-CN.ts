@@ -1,6 +1,10 @@
 import type { en } from './en.ts'
 
 export const zhCN = {
+  partPositionUnit: "（像素）",
+  addPartPosition: "添加位置",
+  removePartPosition: "移除位置",
+  specialPartsOverlay: "特殊部件",
   meshDoorwayHint: "请用横跨门口的踏面。竖直门板无法定义可通行区域。",
   partWeatherCover: "遮雨区域",
   meshRegionPartHint: "需要包含 MTR PR #1529 的 47fc440 或更新提交。需要显示的表面请单独保留可见网格。",
@@ -78,8 +82,6 @@ export const zhCN = {
   displayNativeHint: "车载显示屏需要保留为原生 BBMODEL。",
   partPositions: "实例位置",
   partFlippedPositions: "翻转实例位置",
-  partPositionsHint: "每行输入一个 x, y, z 坐标，单位为 MTR 模型像素（16 像素为 1 米）。两栏都留空时，部件保留在原点。",
-  partPositionInvalid: "每行输入三个以逗号分隔的数字。",
   doorTiming: "车门显隐时序（毫秒）",
   doorOpeningFrom: "开门时开始显示",
   doorOpeningUntil: "开门时停止显示",

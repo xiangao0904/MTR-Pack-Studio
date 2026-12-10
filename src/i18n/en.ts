@@ -1,4 +1,8 @@
 export const en = {
+  partPositionUnit: "(px)",
+  addPartPosition: "Add position",
+  removePartPosition: "Remove position",
+  specialPartsOverlay: "Special parts",
   meshDoorwayHint: "Use a walkable threshold surface across the doorway. Vertical door panels do not define a walkable region.",
   partWeatherCover: "Weather cover",
   meshRegionPartHint: "Requires an MTR build with PR #1529 at 47fc440 or later. Use a separate visible mesh for the rendered surface.",
@@ -76,8 +80,6 @@ export const en = {
   displayNativeHint: "In-vehicle displays require native BBMODEL export.",
   partPositions: "Positions",
   partFlippedPositions: "Flipped positions",
-  partPositionsHint: "Enter one x, y, z position per line in MTR model pixels (16 pixels per meter). With both lists empty, the part stays at the origin.",
-  partPositionInvalid: "Enter three numbers separated by commas on each line.",
   doorTiming: "Door visibility timing (ms)",
   doorOpeningFrom: "Opening start",
   doorOpeningUntil: "Opening end",

@@ -61,6 +61,9 @@ watch(showRails, value => localStorage.setItem('mtr-pack-studio:show-rails', Str
 const footprintPreference = 'mtr-pack-studio:show-carriage-footprint'
 const showCarriageFootprint = ref(localStorage.getItem(footprintPreference) !== 'false')
 watch(showCarriageFootprint, value => localStorage.setItem(footprintPreference, String(value)))
+const specialPartsPreference = 'mtr-pack-studio:show-special-parts'
+const showSpecialParts = ref(localStorage.getItem(specialPartsPreference) !== 'false')
+watch(showSpecialParts, value => localStorage.setItem(specialPartsPreference, String(value)))
 const renderStages: { value: RenderStage; label: ReturnType<typeof t> }[] = [
   {value:'EXTERIOR',label:t('stageExterior')}, {value:'EXTERIOR_TRANSLUCENT',label:t('stageExteriorTranslucent')},
   {value:'INTERIOR',label:t('stageInterior')},
@@ -349,7 +352,12 @@ const viewportAssets = computed(() => previewInstances.value.flatMap(instance =>
       bogieOffset: group.offset,
       hiddenByPlacement,
     }, asset)
-    return { ...preview, modelOffset: car.modelOffset }
+    return {
+      ...preview,
+      modelOffset: car.modelOffset,
+      specialParts: legacyPreview.value ? undefined : layer.mtr4Parts,
+      nativePartModel: asset?.sourceFormat === 'bbmodel',
+    }
   }))
 }))
 const viewportGuides = computed(() => legacyPreview.value
@@ -1029,7 +1037,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
         <div class="carriage-actions"><button :title="t('moveUp')" @click="moveCarriage(-1)"><ArrowUp :size="16" /></button><button :title="t('moveDown')" @click="moveCarriage(1)"><ArrowDown :size="16" /></button><button :title="t('duplicate')" @click="duplicateCarriage"><Copy :size="16" /><span>{{ t('duplicate') }}</span></button><button :title="t('delete')" :disabled="train.carriages.length===1" @click="removeCarriage"><Trash2 :size="16" /><span>{{ t('delete') }}</span></button></div>
       </template>
       <template #viewport>
-        <ModelViewport v-if="mountViewport && !assetsLoading" ref="viewport" :assets="viewportAssets" :guides="viewportGuides" :show-carriage-footprint="showCarriageFootprint" :selected-part-ids="selectedPartIds" :door-offsets="editorMode === 'animation' ? doorOffsets : undefined" :selected-layer="selectedLayerId" :selected-instance-key="viewportSelectedInstance" :render-mode="renderMode" :settings="viewportSettings[renderMode]" :camera-view="cameraView" :show-rails="showRails" :preview-rail="previewRail" :built-in-rail-id="isBuiltInRailId(railModelId) ? railModelId : ''" :show-grid="showGrid" :wireframe="wireframe" :vehicle-lights-on="vehicleLightsOn" :thumbnail-carriage-id="editorMode === 'model' && !isWholeTrain && !legacyPreview && !importing && !picker ? selectedCarriageId : undefined" :thumbnail-model-signature="thumbnailModelSignature" :thumbnail-saved-signature="carriage?.thumbnailHash ? carriage.thumbnailModelSignature : undefined" @select="onViewportSelect" @clear-selection="clearSelection" @error="emit('error',$event)" @thumbnail="onThumbnail" @progress="(done,total)=>{if(done===0)viewportReady=false;previewDone=done;previewTotal=total}" @ready="onViewportReady" /><div v-if="assetsLoading || !viewportReady" class="viewport-loading"><LoadingProgress :label="assetsLoading?t('loadingAssets'):t('loadingPreview')" :current="assetsLoading?resourceDone:previewDone" :total="assetsLoading?resourceTotal:previewTotal" /></div><div v-if="renderMode==='minecraft'" :class="['environment-caption',{'with-warning':selectedAsset?.warnings.length}]" :title="t('minecraftPreviewHint')">{{ t('minecraftScale') }}</div><div class="viewport-controls"><select v-model="editorMode" class="editor-mode" :aria-label="t('editorMode')"><option value="model">{{ t('modelMode') }}</option><option value="animation">{{ t('animationMode') }}</option></select>
+        <ModelViewport v-if="mountViewport && !assetsLoading" ref="viewport" :assets="viewportAssets" :guides="viewportGuides" :show-carriage-footprint="showCarriageFootprint" :show-special-parts="showSpecialParts" :selected-part-ids="selectedPartIds" :door-offsets="editorMode === 'animation' ? doorOffsets : undefined" :selected-layer="selectedLayerId" :selected-instance-key="viewportSelectedInstance" :render-mode="renderMode" :settings="viewportSettings[renderMode]" :camera-view="cameraView" :show-rails="showRails" :preview-rail="previewRail" :built-in-rail-id="isBuiltInRailId(railModelId) ? railModelId : ''" :show-grid="showGrid" :wireframe="wireframe" :vehicle-lights-on="vehicleLightsOn" :thumbnail-carriage-id="editorMode === 'model' && !isWholeTrain && !legacyPreview && !importing && !picker ? selectedCarriageId : undefined" :thumbnail-model-signature="thumbnailModelSignature" :thumbnail-saved-signature="carriage?.thumbnailHash ? carriage.thumbnailModelSignature : undefined" @select="onViewportSelect" @clear-selection="clearSelection" @error="emit('error',$event)" @thumbnail="onThumbnail" @progress="(done,total)=>{if(done===0)viewportReady=false;previewDone=done;previewTotal=total}" @ready="onViewportReady" /><div v-if="assetsLoading || !viewportReady" class="viewport-loading"><LoadingProgress :label="assetsLoading?t('loadingAssets'):t('loadingPreview')" :current="assetsLoading?resourceDone:previewDone" :total="assetsLoading?resourceTotal:previewTotal" /></div><div v-if="renderMode==='minecraft'" :class="['environment-caption',{'with-warning':selectedAsset?.warnings.length}]" :title="t('minecraftPreviewHint')">{{ t('minecraftScale') }}</div><div class="viewport-controls"><select v-model="editorMode" class="editor-mode" :aria-label="t('editorMode')"><option value="model">{{ t('modelMode') }}</option><option value="animation">{{ t('animationMode') }}</option></select>
           <div class="viewport-scope" role="group" :aria-label="t('previewScope')">
             <button :aria-pressed="!isWholeTrain" @click="changeViewMode('single')">{{ t('singleCarriage') }}</button>
             <button :aria-pressed="isWholeTrain" @click="changeViewMode('consist')">{{ t('wholeTrain') }}</button>
@@ -1108,7 +1116,7 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
         <footer class="editor-status"><span>{{ layers.length }} {{ t('modelLayers') }}</span><i /> <span>{{ triangleCount.toLocaleString() }} {{ t('triangles') }}</span><i /><span>{{ t('unitsMetres') }}</span><i /><span>+Z {{ t('forward') }}</span><button class="status-back" @click="back"><ArrowLeft :size="13" />{{ t('trains') }}</button><span class="status-right"><Grid3X3 :size="13" />{{ t('gridSize') }}</span></footer>
       </template>
       <template #scene-settings>
-        <section class="scene-panel" :aria-label="t('sceneSettings')"><header class="scene-panel-title">{{ t('sceneSettings') }}</header><div class="scene-panel-content"><SceneSettingsPanel v-model:mode="renderMode" v-model:settings="viewportSettings[renderMode]" v-model:show-grid="showGrid" v-model:wireframe="wireframe" v-model:show-rails="showRails" v-model:show-carriage-footprint="showCarriageFootprint" v-model:rail-model-id="railModelId" :rail-options="projectRails" /></div></section>
+        <section class="scene-panel" :aria-label="t('sceneSettings')"><header class="scene-panel-title">{{ t('sceneSettings') }}</header><div class="scene-panel-content"><SceneSettingsPanel v-model:mode="renderMode" v-model:settings="viewportSettings[renderMode]" v-model:show-grid="showGrid" v-model:wireframe="wireframe" v-model:show-rails="showRails" v-model:show-carriage-footprint="showCarriageFootprint" v-model:show-special-parts="showSpecialParts" v-model:rail-model-id="railModelId" :rail-options="projectRails" /></div></section>
         <div class="inspector-splitter" role="separator" aria-orientation="horizontal" :aria-label="t('resizeScenePanel')" :aria-valuenow="scenePanelHeight" :aria-valuemin="120" :aria-valuemax="Math.max(120,(inspector?.clientHeight ?? 600)-140)" tabindex="0" @pointerdown="startSceneResize" @pointermove="moveSceneResize" @pointerup="stopSceneResize" @pointercancel="stopSceneResize" @keydown="sceneResizeKey"><span /></div>
       </template>
       <template #inspector>

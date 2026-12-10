@@ -47,8 +47,12 @@ class PreviewAO extends GTAOPass {
     }
     try {
       this.scene.traverse(object => {
-        if (object instanceof THREE.Mesh) { saved.set(object, object.material); object.material = Array.isArray(object.material) ? object.material.map(normal) : normal(object.material) }
-        else if (object instanceof THREE.Sprite && object.visible) { object.visible = false; hidden.push(object) }
+        if (object.userData.previewOverlay || object instanceof THREE.Sprite) {
+          if (object.visible) { object.visible = false; hidden.push(object) }
+        } else if (object instanceof THREE.Mesh) {
+          saved.set(object, object.material)
+          object.material = Array.isArray(object.material) ? object.material.map(normal) : normal(object.material)
+        }
       })
       this.scene.background = null; this.scene.overrideMaterial = null
       renderer.shadowMap.needsUpdate = false

@@ -20,11 +20,12 @@ import { DEFAULT_LAB_F0, labSpecularFactor, MAX_LAB_DIELECTRIC } from '../lib/la
 import { needsThumbnail } from '../lib/thumbnail-refresh'
 import { PreviewModelCache } from '../lib/preview-model-cache'
 import type { DoorPreviewOffset } from '../lib/door-preview'
+import { specialPartInstances, specialPartStyles } from '../lib/mtr4-vehicle'
 import type { ModelPose, PreviewLayer, PreviewPose, PreviewPoseInput } from '../lib/preview-layer'
 export type { PreviewLayer } from '../lib/preview-layer'
 
 export interface PreviewGuide { key: string; length: number; width: number; z: number; reversed: boolean }
-const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; showCarriageFootprint?: boolean; selectedPartIds?: string[]; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string; doorOffsets?: DoorPreviewOffset[] }>(), { builtInRailId: '', showCarriageFootprint: true, showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
+const props = withDefaults(defineProps<{ assets: PreviewLayer[]; guides: PreviewGuide[]; showCarriageFootprint?: boolean; showSpecialParts?: boolean; selectedPartIds?: string[]; selectedLayer?: string; groundHeight?: number; previewRail?: RailDefinition; builtInRailId?: BuiltInRailId; showRails?: boolean; showGrid?: boolean; wireframe?: boolean; vehicleLightsOn?: boolean; thumbnailCarriageId?: string; thumbnailModelSignature?: string; thumbnailSavedSignature?: string; renderMode?: PreviewRenderMode; settings?: ViewportSettings; cameraView?: 'perspective' | 'front' | 'back' | 'left' | 'right' | 'top'; selectedInstanceKey?: string; doorOffsets?: DoorPreviewOffset[] }>(), { builtInRailId: '', showCarriageFootprint: true, showRails: false, showGrid: true, wireframe: false, vehicleLightsOn: true, renderMode: 'studio' })
 const emit = defineEmits<{ select: [selection: { partId: string; layerId: string; carriageId: string; instanceKey?: string }]; clearSelection: []; error: [message: string]; thumbnail: [carriageId: string, signature: string, bytes: Uint8Array]; progress: [completed: number, total: number]; ready: [] }>()
 const host = ref<HTMLDivElement>()
 const nativePreview = inTauri()
@@ -57,6 +58,8 @@ let previousOrbitFrameTime: number | undefined
 let orbitSettling = false
 const orbitDamping = 0.05
 const previewRoot = new THREE.Group()
+const specialPartOverlay = new THREE.Group()
+const specialPartMaterials = new Map<string, THREE.MeshBasicMaterial>()
 let railSource: THREE.Group | undefined
 let railSourceKey = ''
 let railGeneration = 0
@@ -141,7 +144,9 @@ function textureBindings(bindings: MaterialBinding[]): MaterialBinding[] {
   })
 }
 function contentSignature() {
-  return JSON.stringify([props.assets.map(asset=>({...asset,bindings:textureBindings(asset.bindings)})),props.vehicleLightsOn])
+  return JSON.stringify([props.assets.map(({ specialParts, nativePartModel, ...asset }) => ({
+    ...asset, bindings: textureBindings(asset.bindings),
+  })), props.vehicleLightsOn])
 }
 function scalarSignature() {
   return JSON.stringify(props.assets.map(asset=>[asset.key,asset.bindings.map(binding=>[binding.materialId,{
@@ -385,6 +390,7 @@ async function rebuild() {
   if(renderer)filterModelTextures(content,renderer.capabilities.getMaxAnisotropy(),props.settings?.pixelTextures)
   if(renderer) renderer.shadowMap.needsUpdate=true
   applyDoorPreview(false)
+  rebuildSpecialPartOverlay()
   updateSelection()
   for (const [key, stale] of contentCache) {
     if (contentCache.size <= 4 && !parsedCache.overBudget) break
@@ -480,6 +486,55 @@ function rebuildGuides() {
     const outline=new THREE.LineLoop(shape,new THREE.LineBasicMaterial({color:0x78c7ef}));outline.position.z=guide.z;guides.add(outline)
   }
   scene.add(guides)
+  requestRender()
+}
+
+function rebuildSpecialPartOverlay() {
+  specialPartOverlay.clear()
+  if (!content || !props.showSpecialParts) {
+    requestRender()
+    return
+  }
+  const layers = new Map(props.assets.map(asset => [asset.key, asset]))
+  const relative = new THREE.Matrix4()
+  const rotation = new THREE.Matrix4()
+  const translation = new THREE.Matrix4()
+  content.updateWorldMatrix(true, true)
+  content.traverseVisible(object => {
+    if (!(object instanceof THREE.Mesh)) return
+    const layer = layers.get(object.userData.instanceKey)
+    if (!layer?.specialParts) return
+    let part: THREE.Object3D | null = object
+    while (part && !part.userData.partId && !part.userData.isLayerRoot) part = part.parent
+    const behavior = layer.specialParts[part?.userData.partId]
+    const kind = behavior?.kind
+    if (!behavior || !kind || kind === 'NORMAL') return
+
+    let root = part
+    while (root && !root.userData.isLayerRoot) root = root.parent
+    const modelFrame = root?.parent?.parent
+    if (!modelFrame) return
+    relative.copy(modelFrame.matrixWorld).invert().multiply(object.matrixWorld)
+    let material = specialPartMaterials.get(kind)
+    if (!material) {
+      material = new THREE.MeshBasicMaterial({
+        color: specialPartStyles[kind].color, opacity: 0.34, transparent: true,
+        depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
+      })
+      specialPartMaterials.set(kind, material)
+    }
+    for (const instance of specialPartInstances(behavior, Boolean(layer.nativePartModel))) {
+      const highlight = new THREE.Mesh(object.geometry, material)
+      highlight.matrixAutoUpdate = false
+      highlight.matrix.copy(modelFrame.matrixWorld)
+        .multiply(translation.makeTranslation(...instance.offset))
+        .multiply(rotation.makeRotationY(instance.flipped ? Math.PI : 0))
+        .multiply(relative)
+      highlight.renderOrder = 50
+      highlight.userData.previewOverlay = true
+      specialPartOverlay.add(highlight)
+    }
+  })
   requestRender()
 }
 function contentBounds(includeHidden = false) {
@@ -941,7 +996,7 @@ function click(event: MouseEvent) {
 }
 onMounted(()=>{
   if(!host.value)return
-  scene=new THREE.Scene();scene.add(previewRoot);scene.background=new THREE.Color(0x191b1f);camera=new THREE.PerspectiveCamera(45,1,.01,10000);camera.position.set(8,4,12)
+  scene=new THREE.Scene();scene.add(previewRoot,specialPartOverlay);scene.background=new THREE.Color(0x191b1f);camera=new THREE.PerspectiveCamera(45,1,.01,10000);camera.position.set(8,4,12)
   try { renderer=new THREE.WebGLRenderer({antialias:true}) } catch(cause) { emit('error',String(cause));emit('ready'); return }
   renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1;renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.BasicShadowMap;renderer.shadowMap.autoUpdate=false;host.value.append(renderer.domElement)
   pipeline=new PreviewRenderer(renderer,scene,camera)
@@ -971,6 +1026,7 @@ watch(() => props.showCarriageFootprint, visible => {
   if (guides) guides.visible = visible
   requestRender()
 })
+watch(() => [props.showSpecialParts, JSON.stringify(props.assets.map(asset => [asset.key, asset.specialParts, asset.nativePartModel]))], rebuildSpecialPartOverlay)
 watch(()=>[props.showRails,JSON.stringify(props.previewRail),props.builtInRailId],()=>void rebuildRails())
 watch(()=>props.groundHeight,updateEnvironment)
 watch(()=>[props.selectedPartIds,props.selectedLayer,props.selectedInstanceKey],updateSelection)
@@ -996,7 +1052,7 @@ watch(()=>props.showGrid, value => {
 watch(()=>props.wireframe,updateWireframe)
 watch(()=>props.settings,updateViewportSettings,{deep:true})
 watch(()=>props.renderMode,()=>{const from=environment?.lightingMood();updateEnvironment();const to=environment?.lightingMood();if(from&&to&&!reducedMotion()){lightingTween={start:performance.now(),from,to};environment?.blendLighting(from,to,0);modeTransitionKey.value++}updateWireframe();if(props.renderMode === 'minecraft' && !minecraftFramed)frameContent()})
-onBeforeUnmount(()=>{disposed=true;generation++;railGeneration++;if(skyTimer!==undefined)clearTimeout(skyTimer);if(thumbnailTimer!==undefined)clearTimeout(thumbnailTimer);stopRendering();resize?.disconnect();disposeControls();pipeline?.dispose();environment?.dispose();environmentMap?.dispose();disposePreviewCache();if(rails){previewRoot.remove(rails);disposeRepeatedRails(rails)}if(railSource)disposeObject(railSource);if(scene)disposeObject(scene);renderer?.domElement.removeEventListener('pointermove',cancelTweenOnDrag);renderer?.domElement.removeEventListener('wheel',cancelCameraTween);renderer?.dispose();renderer?.domElement.remove()})
+onBeforeUnmount(()=>{disposed=true;generation++;railGeneration++;if(skyTimer!==undefined)clearTimeout(skyTimer);if(thumbnailTimer!==undefined)clearTimeout(thumbnailTimer);stopRendering();resize?.disconnect();disposeControls();pipeline?.dispose();environment?.dispose();environmentMap?.dispose();disposePreviewCache();if(rails){previewRoot.remove(rails);disposeRepeatedRails(rails)}if(railSource)disposeObject(railSource);specialPartOverlay.removeFromParent();specialPartOverlay.clear();specialPartMaterials.forEach(material=>material.dispose());if(scene)disposeObject(scene);renderer?.domElement.removeEventListener('pointermove',cancelTweenOnDrag);renderer?.domElement.removeEventListener('wheel',cancelCameraTween);renderer?.dispose();renderer?.domElement.remove()})
 defineExpose({fitView:(includeGuides = false)=>frameContent(true, false, includeGuides), panToCarriage})
 </script>
 <template><div ref="host" class="model-viewport"><div v-if="modeTransitionKey" :key="modeTransitionKey" class="viewport-mode-wash" aria-hidden="true"/><svg class="orientation" viewBox="-45 -45 90 90" aria-hidden="true"><g v-for="axis in orientationAxes" :key="axis.name" :stroke="axis.color" :fill="axis.color"><line x1="0" y1="0" :x2="axis.x" :y2="axis.y" stroke-width="1.6"/><text :x="axis.x * 1.3" :y="axis.y * 1.3 + 4" text-anchor="middle" stroke="none">{{ axis.name }}</text></g></svg><div v-if="!assets.length" class="viewport-empty">{{ t('previewEmpty') }}</div></div></template>

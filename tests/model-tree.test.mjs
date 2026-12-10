@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildPartTree, flattenPartTree, partSelectionIds, setModelVisibility } from '../src/lib/model-tree.ts'
-import { editPartBehaviors } from '../src/lib/mtr4-vehicle.ts'
+import { editPartBehaviors, specialPartInstances } from '../src/lib/mtr4-vehicle.ts'
 
 const parts = [
   { id: 'a', name: 'Doors/Left' },
@@ -90,4 +90,18 @@ test('MQO objects keep all material runs together and retain separate objects wi
   assert.deepEqual(rows.map(row => row.partIds), [['part-0-default', 'part-0-1'], ['part-2-0']])
   assert.deepEqual(partSelectionIds(parts, rows[0].id, 'mqo'), rows[0].partIds)
   assert.deepEqual(partSelectionIds(parts, 'part-0-1', 'mqo'), rows[0].partIds)
+})
+
+test('special-part overlays use the implicit origin or the authored native and flipped positions', () => {
+  assert.deepEqual(specialPartInstances({ kind: 'FLOOR' }, false), [{ offset: [0, 0, 0], flipped: false }])
+  const part = { kind: 'DOORWAY', positions: [[16, 32, 48]], flippedPositions: [[64, 80, 96]] }
+  assert.deepEqual(specialPartInstances(part, false), [
+    { offset: [1, -2, -3], flipped: false }, { offset: [4, -5, 6], flipped: true },
+  ])
+  assert.deepEqual(specialPartInstances(part, true), [
+    { offset: [-1, 2, -3], flipped: false }, { offset: [4, 5, -6], flipped: true },
+  ])
+  assert.deepEqual(specialPartInstances({ flippedPositions: [[16, 32, 48]] }, false), [
+    { offset: [1, -2, 3], flipped: true },
+  ])
 })

@@ -1,4 +1,5 @@
 import type { AssetDefinition, MaterialBinding, ModelLayer, ModelTransform, RenderStage } from './projects'
+import type { Mtr4Part } from './mtr4-vehicle'
 
 export interface PreviewLayer {
   key: string
@@ -18,6 +19,8 @@ export interface PreviewLayer {
   partTransforms?: Record<string, ModelTransform>
   renderStage?: RenderStage
   partRenderStages?: Record<string, RenderStage>
+  specialParts?: Record<string, Mtr4Part>
+  nativePartModel?: boolean
 }
 
 export interface PreviewPoseInput {

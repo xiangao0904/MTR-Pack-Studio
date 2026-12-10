@@ -2,6 +2,7 @@
 import { t } from '../i18n'
 import { defaultViewportSettings, formatTimeOfDay, renderModes, type PreviewRenderMode, type ViewportSettings } from '../lib/viewport-settings'
 import { builtInRails } from '../lib/rail-preview-options'
+import { specialPartStyles } from '../lib/mtr4-vehicle'
 
 const props = defineProps<{
   mode: PreviewRenderMode
@@ -10,6 +11,7 @@ const props = defineProps<{
   wireframe: boolean
   showRails: boolean
   showCarriageFootprint: boolean
+  showSpecialParts: boolean
   railModelId: string
   railOptions: { id: string; name: string }[]
 }>()
@@ -20,6 +22,7 @@ const emit = defineEmits<{
   'update:wireframe': [value: boolean]
   'update:showRails': [value: boolean]
   'update:showCarriageFootprint': [value: boolean]
+  'update:showSpecialParts': [value: boolean]
   'update:railModelId': [value: string]
 }>()
 
@@ -58,6 +61,15 @@ function reset() {
         <span>{{ t('carriageFootprint') }}</span>
         <input type="checkbox" :checked="showCarriageFootprint" @change="emit('update:showCarriageFootprint', ($event.target as HTMLInputElement).checked)" />
       </label>
+      <label class="scene-check">
+        <span>{{ t('specialPartsOverlay') }}</span>
+        <input type="checkbox" :checked="showSpecialParts" @change="emit('update:showSpecialParts', ($event.target as HTMLInputElement).checked)" />
+      </label>
+      <ul v-if="showSpecialParts" class="part-legend" :aria-label="t('specialPartsOverlay')">
+        <li v-for="{ color, label } in specialPartStyles" :key="label">
+          <span :style="{ backgroundColor: color }" />{{ t(label) }}
+        </li>
+      </ul>
     </div>
     <div class="scene-section">
       <h3>{{ t('sceneLighting') }}</h3>
@@ -80,5 +92,8 @@ function reset() {
 </template>
 
 <style scoped>
+.part-legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;margin:4px 0 0;padding:0;list-style:none;font-size:11px}
+.part-legend li{display:flex;align-items:center;gap:6px}
+.part-legend span{width:7px;height:7px;flex:none;border-radius:2px}
 .scene-settings{padding:0 13px 15px;color:var(--e-muted);font-size:12px}.scene-section{padding:14px 0;border-bottom:1px solid var(--e-border)}.scene-section h3{margin:0 0 12px;color:var(--e-text);font-size:12px;font-weight:600}.scene-check{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:30px;cursor:pointer}.scene-check input{width:15px;height:15px;accent-color:#c2c7d0}.scene-select{display:grid;gap:7px;margin:10px 0}.scene-select select{min-width:0;width:100%;height:31px;padding:5px 8px;color:var(--e-text);background:var(--e-bg);border:1px solid var(--e-border);border-radius:4px}.scene-slider{display:block;margin:12px 0}.scene-slider span{display:flex;justify-content:space-between;gap:8px}.scene-slider output{color:var(--e-text);font-variant-numeric:tabular-nums}.scene-slider input{width:100%;margin:6px 0 0;accent-color:#b7c0ca}.scene-reset{width:100%;margin-top:14px;padding:8px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-bg);color:var(--e-text);cursor:pointer}.scene-reset:hover{background:var(--e-hover)}
 </style>

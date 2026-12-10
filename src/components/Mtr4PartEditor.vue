@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Plus, X } from '@lucide/vue'
 import type { MessageKey } from '../i18n'
 import { t } from '../i18n'
 import { displayOptions, displayTypes, partConditions, partKinds, type Mtr4Part, type PartPosition } from '../lib/mtr4-vehicle'
@@ -24,6 +25,9 @@ const displayMeasurements = [
 const positionFields = [
   ['positions', 'partPositions'], ['flippedPositions', 'partFlippedPositions'],
 ] as const
+type PositionField = typeof positionFields[number][0]
+const axes = ['axisX', 'axisY', 'axisZ'] as const
+const origin: PartPosition = [0, 0, 0]
 const timingFields = [
   ['openingFrom', 'doorOpeningFrom'], ['openingUntil', 'doorOpeningUntil'],
   ['closingFrom', 'doorClosingFrom'], ['closingUntil', 'doorClosingUntil'],
@@ -40,19 +44,32 @@ function canSetKind(kind: typeof partKinds[number]) {
   }
 }
 
-function changePositions(field: typeof positionFields[number][0], input: HTMLTextAreaElement) {
-  const positions: PartPosition[] = []
-  for (const line of input.value.split('\n').filter(line => line.trim())) {
-    const values = line.split(',').map(value => value.trim())
-    if (values.length !== 3 || values.some(value => !value || !Number.isFinite(Number(value)))) {
-      input.setCustomValidity(t('partPositionInvalid'))
-      input.reportValidity()
-      return
-    }
-    positions.push(values.map(Number) as PartPosition)
+function positionRows(field: PositionField): PartPosition[] {
+  const positions = props.behavior?.[field] ?? []
+  return field === 'positions' && !positions.length && !props.behavior?.flippedPositions?.length
+    ? [origin] : positions
+}
+function changePosition(field: PositionField, row: number, axis: number, input: HTMLInputElement) {
+  const positions = positionRows(field).map(point => [...point] as PartPosition)
+  const point = positions[row]
+  if (!point) return
+  const value = input.value === '' && !input.validity.badInput ? 0 : input.valueAsNumber
+  if (!Number.isFinite(Math.fround(value))) {
+    input.value = String(point[axis])
+    return
   }
-  input.setCustomValidity('')
+  point[axis] = value
   emit('update', { [field]: positions })
+}
+function addPosition(field: PositionField) {
+  if (field === 'flippedPositions' && !props.behavior?.positions?.length && !props.behavior?.flippedPositions?.length) {
+    emit('update', { positions: [[...origin]], flippedPositions: [[...origin]] })
+    return
+  }
+  emit('update', { [field]: [...positionRows(field), [...origin] as PartPosition] })
+}
+function removePosition(field: PositionField, row: number) {
+  emit('update', { [field]: positionRows(field).filter((_, index) => index !== row) })
 }
 function changeTime(field: typeof timingFields[number][0], input: HTMLInputElement) {
   if (input.validity.valid) emit('update', { [field]: input.valueAsNumber || 0 })
@@ -115,11 +132,23 @@ function toggleDisplayOption(option: typeof displayOptions[number], checked: boo
         </label>
       </details>
     </template>
-    <p class="inspector-hint">{{ t('partPositionsHint') }}</p>
-    <label v-for="[field, label] in positionFields" :key="field">{{ t(label) }}
-      <textarea rows="2" :value="behavior?.[field]?.map(point => point.join(', ')).join('\n') ?? ''"
-        @input="($event.target as HTMLTextAreaElement).setCustomValidity('')" @change="changePositions(field, $event.target as HTMLTextAreaElement)" />
-    </label>
+    <fieldset v-for="[field, label] in positionFields" :key="field" class="part-positions">
+      <legend>{{ t(label) }} <small>{{ t('partPositionUnit') }}</small></legend>
+      <div v-for="(point, row) in positionRows(field)" :key="row" class="part-position-row">
+        <div class="field-grid">
+          <label v-for="(axis, index) in axes" :key="axis">{{ t(axis) }}
+            <input type="number" step="any" :value="point[index]" @change="changePosition(field, row, index, $event.target as HTMLInputElement)" />
+          </label>
+        </div>
+        <button v-if="positionRows(field).length > 1 || field === 'flippedPositions' || behavior?.flippedPositions?.length"
+          type="button" class="inspector-action" :aria-label="t('removePartPosition')" :title="t('removePartPosition')" @click="removePosition(field, row)">
+          <X :size="14" />
+        </button>
+      </div>
+      <button type="button" class="inspector-action" :aria-label="t('addPartPosition')" :title="t('addPartPosition')" @click="addPosition(field)">
+        <Plus :size="14" />
+      </button>
+    </fieldset>
     <details>
       <summary>{{ t('doorTiming') }}</summary>
       <div class="field-grid">
@@ -131,3 +160,12 @@ function toggleDisplayOption(option: typeof displayOptions[number], checked: boo
     <button v-if="configured" type="button" class="inspector-action" @click="emit('reset')">{{ t('resetPartBehavior') }}</button>
   </section>
 </template>
+
+<style scoped>
+.part-positions { min-width: 0; margin: 12px 0; padding: 0; border: 0; }
+.part-positions legend { padding: 0; color: var(--e-muted); font-size: 12px; }
+.part-positions small { color: var(--e-quiet); }
+.part-position-row { display: flex; gap: 6px; align-items: end; margin: 6px 0; }
+.part-position-row .field-grid { flex: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0; }
+.part-positions button { display: inline-grid; place-items: center; }
+</style>
