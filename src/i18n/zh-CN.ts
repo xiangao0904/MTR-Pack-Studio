@@ -2,15 +2,10 @@ import type { en } from './en.ts'
 
 export const zhCN = {
   meshDoorwayHint: "请用横跨门口的踏面。竖直门板无法定义可通行区域。",
-  meshDoorwayRequiresPatch: "请为支持的 MTR 构建启用网格区域，或把门口保留为原生 BBMODEL。",
-  meshFloorRequiresPatch: "请为支持的 MTR 构建启用网格区域，或把地板保留为原生 BBMODEL。",
   partWeatherCover: "遮雨区域",
-  mtr4MeshRegionsExport: "网格地板、门口与遮雨",
-  mtr4MeshRegionsExportHint: "MQO 和网格门口需要 MTR PR #1529 的 47fc440 或更新构建。正式版 4.0.5 请保持关闭。",
-  meshRegionPartHint: "请在导出时启用网格区域。需要显示的表面请单独保留可见网格。",
+  meshRegionPartHint: "需要包含 MTR PR #1529 的 47fc440 或更新提交。需要显示的表面请单独保留可见网格。",
   customFloorDoorwayHint: "自定义地板时请同时设置上下车门口。地板和门口都未自定义时，游戏才会生成默认上下车区域。",
   meshRegionBodyOnly: "请把地板、门口和遮雨区域加到车身模型层。",
-  weatherCoverRequiresPatch: "请为支持的 MTR 构建启用网格区域，以导出遮雨区域。",
   displayXPad: "水平留白",
   displayYPad: "垂直留白",
   displayLineHeight: "最大行高",

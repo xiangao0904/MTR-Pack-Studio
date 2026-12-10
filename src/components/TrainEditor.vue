@@ -26,7 +26,7 @@ import {
 } from '../lib/projects'
 import Mtr4PartEditor from './Mtr4PartEditor.vue'
 import InterCarModelEditor from './InterCarModelEditor.vue'
-import { newInterCarModel, type Mtr4Part } from '../lib/mtr4-vehicle'
+import { editPartBehaviors, newInterCarModel, type Mtr4Part } from '../lib/mtr4-vehicle'
 import { chooseModelImport, chooseTextureImport, useAssetChoices } from '../lib/asset-workflow'
 import { setMaterialTexture } from '../lib/model-material'
 import { arrangeConsist, arrangeLegacyConsist, matchesPlacement } from '../lib/train-preview'
@@ -193,18 +193,24 @@ function updateModelOffset(axis: number, input: HTMLInputElement) {
 const layers = computed(() => carriage.value ? [...carriage.value.bodyModels, ...carriage.value.bogie1Models, ...carriage.value.bogie2Models] : [])
 const selectedLayer = computed(() => layers.value.find(item => item.id === selectedLayerId.value))
 const selectedAsset = computed(() => selectedLayer.value ? assets.value[selectedLayer.value.assetId] : undefined)
-const selectedPartIds = computed(() => partSelectionIds(selectedAsset.value?.parts, selectedPartId.value))
-const partBehaviorId = computed(() => selectedPartIds.value.length === 1 ? selectedPartIds.value[0] : undefined)
+const selectedPartIds = computed(() => partSelectionIds(selectedAsset.value?.parts, selectedPartId.value, selectedAsset.value?.sourceFormat))
+const behaviorObject = computed(() => {
+  const ids = selectedPartIds.value
+  const part = selectedAsset.value?.parts.find(part => part.id === ids[0])
+  if (!part) return
+  const behaviors = ids.map(id => selectedLayer.value?.mtr4Parts?.[id])
+  return {
+    name: part.name,
+    behavior: behaviors[0],
+    mixedKind: new Set(behaviors.map(value => value?.kind ?? 'NORMAL')).size > 1,
+    mixedCondition: new Set(behaviors.map(value => value?.condition ?? 'NORMAL')).size > 1,
+    configured: behaviors.some(Boolean),
+  }
+})
 function updatePartBehavior(patch?: Mtr4Part) {
   const layer = selectedLayer.value
-  const id = partBehaviorId.value
-  if (!layer || !id) return
-  if (!patch) {
-    delete layer.mtr4Parts?.[id]
-    return
-  }
-  const behaviors = layer.mtr4Parts ||= {}
-  behaviors[id] = { ...behaviors[id], ...patch }
+  if (!layer || !behaviorObject.value) return
+  layer.mtr4Parts = editPartBehaviors(layer.mtr4Parts, selectedPartIds.value, patch)
 }
 const interCarTypes = [
   { key: 'gangway', label: 'gangwayModel' }, { key: 'barrier', label: 'barrierModel' },
@@ -521,7 +527,11 @@ function removeCarriage() {
 }
 function moveCarriage(direction:-1|1){perform(()=>{if(!train.value||!carriage.value)return;const index=train.value.carriages.indexOf(carriage.value);const next=index+direction;if(next<0||next>=train.value.carriages.length)return;[train.value.carriages[index],train.value.carriages[next]]=[train.value.carriages[next]!,train.value.carriages[index]!]})}
 function selectLayer(layer:ModelLayer){selectModel(layer.id);tab.value='models'}
-function selectPart(partId:string,layerId=selectedLayerId.value,carriageId=selectedCarriageId.value,instanceKey=''){selectedCarriageId.value=carriageId;selectModel(layerId,partId,instanceKey)}
+function selectPart(partId: string, layerId = selectedLayerId.value, carriageId = selectedCarriageId.value, instanceKey = '') {
+  selectedCarriageId.value = carriageId
+  selectModel(layerId, partId, instanceKey)
+  if (partId && tab.value === 'general') tab.value = 'models'
+}
 function clearSelection(){selectModel('')}
 function selectTree(layerId:string,partId?:string){const layer=layers.value.find(item=>item.id===layerId);if(!layer)return;if(partId)selectPart(partId,layerId);else selectLayer(layer)}
 function setTreeVisibility(targets: VisibilityTarget[], visible: boolean) {
@@ -1119,8 +1129,8 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
             </fieldset>
             <label class="switch-row"><span>{{ t('frontGangway') }}</span><input v-model="carriage.end1.gangway" type="checkbox" /></label><label class="switch-row"><span>{{ t('rearGangway') }}</span><input v-model="carriage.end2.gangway" type="checkbox" /></label><label class="switch-row"><span>{{ t('frontBarrier') }}</span><input v-model="carriage.end1.barrier" type="checkbox" /></label><label class="switch-row"><span>{{ t('rearBarrier') }}</span><input v-model="carriage.end2.barrier" type="checkbox" /></label></section></template>
           <template v-else-if="tab==='models' && carriage"><section v-if="selectedLayer" class="inspector-section"><h2>{{ t('renderStage') }}</h2><p class="inspector-hint">{{ t('renderStageHint') }}</p><label>{{ t('modelLayer') }}<select :value="selectedLayer.renderStage || 'EXTERIOR'" @change="selectedLayer.renderStage=($event.target as HTMLSelectElement).value as RenderStage"><option v-for="stage in renderStages" :key="stage.value" :value="stage.value">{{ stage.label }}</option></select></label><label v-if="selectedPartId">{{ t('parts') }}<select :value="selectedPartRenderStage" @change="setPartRenderStage(($event.target as HTMLSelectElement).value)"><option v-if="selectedPartRenderStage === 'mixed'" value="mixed" disabled>{{ t('mixedPartSettings') }}</option><option value="">{{ t('inheritRenderStage') }}</option><option v-for="stage in renderStages" :key="stage.value" :value="stage.value">{{ stage.label }}</option></select></label><label class="switch-row"><span>{{ t('vehicleLights') }}</span><input v-model="vehicleLightsOn" type="checkbox" /></label></section>
-            <Mtr4PartEditor v-if="selectedLayer && partBehaviorId" :key="selectedLayer.id + partBehaviorId"
-              :behavior="selectedLayer.mtr4Parts?.[partBehaviorId]" :native-model="selectedAsset?.sourceFormat === 'bbmodel'"
+            <Mtr4PartEditor v-if="selectedLayer && behaviorObject" :key="`${selectedLayer.id}:${selectedPartIds[0]}`"
+              v-bind="behaviorObject" :native-model="selectedAsset?.sourceFormat === 'bbmodel'"
               :body-model="carriage.bodyModels.some(layer => layer.id === selectedLayer?.id)"
               @update="updatePartBehavior" @reset="updatePartBehavior()" />
             <template v-if="selectedLayer && carriage.bodyModels.some(layer => layer.id === selectedLayer?.id)">
@@ -1268,19 +1278,26 @@ function message(cause:unknown){return cause instanceof Error?cause.message:Stri
 .editor-status{position:absolute;left:0;right:0;bottom:0;height:25px;display:flex;align-items:center;gap:9px;padding:0 12px;border-top:1px solid var(--e-border);background:var(--e-surface);color:var(--e-quiet);font-size:10px}.editor-status i{width:2px;height:2px;border-radius:50%;background:var(--e-quiet)}.status-back{display:flex;align-items:center;gap:5px;margin-left:auto;padding:2px 6px;border:0;border-radius:3px;background:transparent;color:var(--e-muted);font-size:10px}.status-back:hover{background:var(--e-hover)}.status-right{display:flex;align-items:center;gap:5px;margin-left:8px}
 .scene-panel,.inspector-properties{display:flex;flex-direction:column;min-height:0;overflow:hidden}.scene-panel-title{height:38px;flex:none;display:flex;align-items:center;padding:0 13px;border-bottom:1px solid var(--e-border);color:var(--e-text);font-size:12px;font-weight:600}.scene-panel-content{min-height:0;overflow:auto}.inspector-splitter{display:grid;place-items:center;touch-action:none;cursor:row-resize;background:var(--e-bg);border-top:1px solid var(--e-border);border-bottom:1px solid var(--e-border)}.inspector-splitter:hover,.inspector-splitter:focus-visible{background:var(--e-hover);outline:none}.inspector-splitter span{width:34px;height:2px;border-radius:3px;background:var(--e-quiet)}.inspector-splitter:hover span,.inspector-splitter:focus-visible span{background:var(--e-text)}.inspector-tabs{height:38px;flex:none;display:grid;grid-template-columns:repeat(4,1fr);padding:0 6px;border-bottom:1px solid var(--e-border)}
 .inspector-tabs button{border:0;border-bottom:1px solid transparent;background:transparent;color:var(--e-quiet);font-size:12px}.inspector-tabs button.active{color:var(--e-text);border-bottom-color:#c2c4cb}.inspector-tabs button:hover{color:var(--e-text)}.inspector-content{min-height:0;overflow:auto;padding:0 13px 14px}
-.inspector-section,.model-card{padding:16px 0;margin:0;border:0;border-bottom:1px solid var(--e-border);background:none}.inspector-section:last-child,.model-card:last-child{border-bottom:0}.inspector-properties h2{margin:0 0 14px;font:600 12px var(--studio-font,'Segoe UI Variable','Segoe UI',sans-serif);color:var(--e-text)}
-.inspector-properties label{display:grid;grid-template-columns:95px minmax(0,1fr);align-items:center;gap:7px;margin:0 0 9px;color:var(--e-muted);font-size:12px;line-height:1.4}
-.inspector-properties input,.inspector-properties textarea,.inspector-properties select{width:100%;min-width:0;min-height:32px;padding:6px 8px;border:1px solid var(--e-border);border-radius:4px;outline:0;background:var(--e-bg);color:var(--e-text);font-size:12px;line-height:1.4}.inspector-properties input:hover,.inspector-properties select:hover{border-color:#45464e}.inspector-properties input[readonly]{color:var(--e-muted)}.inspector-properties .color-field{grid-template-columns:95px 32px minmax(0,1fr)}.inspector-properties input[type=color]{width:32px;height:28px;min-height:28px;padding:3px;cursor:pointer}.color-value{font-size:10px;color:var(--e-quiet);font-variant-numeric:tabular-nums}.inspector-properties textarea{min-height:72px;resize:vertical}.inspector-properties label:has(textarea){align-items:start}
+.inspector-content :deep(.inspector-section),.model-card{padding:16px 0;margin:0;border:0;border-bottom:1px solid var(--e-border);background:none}.inspector-content :deep(.inspector-section:last-child),.model-card:last-child{border-bottom:0}.inspector-content :deep(h2){margin:0 0 14px;font:600 12px var(--studio-font,'Segoe UI Variable','Segoe UI',sans-serif);color:var(--e-text)}
+.inspector-content :deep(label){display:grid;grid-template-columns:95px minmax(0,1fr);align-items:center;gap:7px;margin:0 0 9px;color:var(--e-muted);font-size:12px;line-height:1.4}
+.inspector-content :deep(input),.inspector-content :deep(textarea),.inspector-content :deep(select){width:100%;min-width:0;min-height:32px;padding:6px 8px;border:1px solid var(--e-border);border-radius:4px;outline:0;background:var(--e-bg);color:var(--e-text);font-size:12px;line-height:1.4}.inspector-content :deep(input:hover),.inspector-content :deep(select:hover){border-color:#45464e}.inspector-content :deep(input[readonly]){color:var(--e-muted)}.inspector-properties .color-field{grid-template-columns:95px 32px minmax(0,1fr)}.inspector-content :deep(input[type=color]){width:32px;height:28px;min-height:28px;padding:3px;cursor:pointer}.color-value{font-size:10px;color:var(--e-quiet);font-variant-numeric:tabular-nums}.inspector-content :deep(textarea){min-height:72px;resize:vertical}.inspector-content :deep(label:has(textarea)){align-items:start}
 .model-offset{min-inline-size:0;margin:14px 0;padding:0;border:0}
 .model-offset legend{padding:0;font-size:12px;color:var(--e-muted)}
 .model-offset .field-grid{grid-template-columns:repeat(3,minmax(0,1fr));margin:6px 0 0}
-.field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 12px;margin:14px 0}.inspector-properties .field-grid label{display:flex;flex-direction:column;align-items:stretch;gap:6px;margin:0;font-size:10px;color:var(--e-muted)}
+.inspector-content :deep(.field-grid){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 12px;margin:14px 0}.inspector-content :deep(.field-grid label){display:flex;flex-direction:column;align-items:stretch;gap:6px;margin:0;font-size:10px;color:var(--e-muted)}
 .model-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}.model-card-head h2{margin:0}.model-card-head button{display:flex;align-items:center;gap:5px;padding:4px 5px;border:0;border-radius:3px;background:transparent;color:var(--e-muted);font-size:10px}.model-card-head button:hover{background:var(--e-hover);color:var(--e-text)}
 .empty-slot{height:58px;display:flex;align-items:center;justify-content:center;gap:8px;border:1px dashed var(--e-border);border-radius:4px;color:var(--e-quiet);font-size:10px}.model-layer-card{padding:10px 0 0;margin-top:10px;border-top:1px solid var(--e-border)}.model-layer-card:first-of-type{margin-top:0}
 .layer-title{display:flex;align-items:center;gap:7px;margin-bottom:10px;color:var(--e-quiet)}.layer-title>button{display:grid;place-items:center;flex:none;width:24px;height:28px;padding:0;border:0;border-radius:3px;background:transparent;color:var(--e-muted)}.layer-title>button:hover{background:var(--e-hover)}.layer-title>span{flex:1;min-width:0}.layer-title input{height:28px;min-height:28px;padding:3px 5px;border-color:transparent;background:transparent;font-size:12px;font-weight:500}.layer-title input:hover,.layer-title input:focus{border-color:var(--e-border);background:var(--e-bg)}.layer-title small{display:block;padding-left:5px;margin-top:2px;font-size:9px;color:var(--e-quiet)}.model-layer-card.active .layer-title{color:var(--e-text)}.model-layer-card.active .layer-title>span{box-shadow:inset 2px 0 0 #a8aab3}
-.inspector-properties .switch-row{min-height:34px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;border:0}.switch-row span{display:flex;align-items:center;gap:7px}.inspector-properties .switch-row input[type=checkbox]{appearance:none;position:relative;flex:none;width:29px;min-height:16px;height:16px;padding:0;border:1px solid #4b4d55;border-radius:9px;background:#303138;cursor:pointer}.switch-row input[type=checkbox]:before{content:'';position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:#858791;transition:transform .12s}.inspector-properties .switch-row input[type=checkbox]:checked{border-color:#c1c3cb;background:#bfc1ca}.switch-row input[type=checkbox]:checked:before{transform:translateX(13px);background:#303138}
+.inspector-content :deep(.switch-row){min-height:34px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0;border:0}.inspector-content :deep(.switch-row span){display:flex;align-items:center;gap:7px}.inspector-content :deep(.switch-row input[type=checkbox]){appearance:none;position:relative;flex:none;width:29px;min-height:16px;height:16px;padding:0;border:1px solid #4b4d55;border-radius:9px;background:#303138;cursor:pointer}.inspector-content :deep(.switch-row input[type=checkbox]::before){content:'';position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:#858791;transition:transform .12s}.inspector-content :deep(.switch-row input[type=checkbox]:checked){border-color:#c1c3cb;background:#bfc1ca}.inspector-content :deep(.switch-row input[type=checkbox]:checked::before){transform:translateX(13px);background:#303138}
 .inspector-properties .model-file{margin-top:8px;font-size:10px}.layer-actions{display:flex;justify-content:space-between;gap:7px;padding:6px 0 10px}.binding-row{width:100%;min-height:33px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0;border:0;border-top:1px solid var(--e-border);background:none;color:var(--e-muted);font-size:10px;text-align:left}.binding-row:hover{color:var(--e-text)}.binding-row span:last-child{display:flex;align-items:center;gap:3px;color:var(--e-quiet)}
-.inline-warning,.compat-note{display:flex;align-items:flex-start;gap:7px;margin-top:8px;padding:8px;border-radius:3px;background:#302b23;color:#c7b48c;font-size:10px;line-height:1.5}.inspector-hint{margin:0 0 12px;color:var(--e-quiet);font-size:12px;line-height:1.6}.editor-loading{height:400px;display:grid;place-items:center;color:var(--studio-muted,#a4a5ad);font:12px var(--studio-font,'Segoe UI Variable','Segoe UI',sans-serif)}
+.inline-warning,.compat-note{display:flex;align-items:flex-start;gap:7px;margin-top:8px;padding:8px;border-radius:3px;background:#302b23;color:#c7b48c;font-size:10px;line-height:1.5}.inspector-content :deep(.inspector-hint){margin:0 0 12px;color:var(--e-quiet);font-size:12px;line-height:1.6}.editor-loading{height:400px;display:grid;place-items:center;color:var(--studio-muted,#a4a5ad);font:12px var(--studio-font,'Segoe UI Variable','Segoe UI',sans-serif)}
+.inspector-content :deep(.object-name){margin-top:-6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.inspector-content :deep(:is(button,input,select,textarea,summary):focus-visible){outline:1px solid #b8bac3;outline-offset:1px}
+.inspector-content :deep(details){margin:0 0 10px}
+.inspector-content :deep(summary){padding:6px 0;color:var(--e-muted);font-size:12px;cursor:pointer}
+.inspector-content :deep(.inspector-action){min-height:28px;padding:4px 8px;border:1px solid var(--e-border);border-radius:4px;background:var(--e-bg);color:var(--e-muted);font:inherit;cursor:pointer}
+.inspector-content :deep(.inspector-action:hover){color:var(--e-text);background:var(--e-hover)}
+.inspector-content :deep(.inspector-actions){display:flex;justify-content:flex-end;margin:-3px 0 10px}
 @media(max-width:1180px){.editor-toolbar{gap:7px}.tool-group{padding-right:7px}.tool-group button span{display:none}.carriage-actions button span{display:none}}
-@media(max-width:950px){.editor-toolbar{padding:0 8px;gap:5px}.tool-group button{padding:0 5px}.camera-picker{max-width:112px}.camera-picker select{max-width:84px}.carriage-card{gap:7px;padding:7px 5px}.carriage-preview{width:64px}.inspector-content{padding:0 10px 12px}.inspector-properties label{grid-template-columns:85px minmax(0,1fr)}.inspector-properties .color-field{grid-template-columns:85px 32px minmax(0,1fr)}}
+@media(max-width:950px){.editor-toolbar{padding:0 8px;gap:5px}.tool-group button{padding:0 5px}.camera-picker{max-width:112px}.camera-picker select{max-width:84px}.carriage-card{gap:7px;padding:7px 5px}.carriage-preview{width:64px}.inspector-content{padding:0 10px 12px}.inspector-content :deep(label){grid-template-columns:85px minmax(0,1fr)}.inspector-properties .color-field{grid-template-columns:85px 32px minmax(0,1fr)}}
 </style>

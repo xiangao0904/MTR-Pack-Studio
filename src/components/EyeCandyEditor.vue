@@ -36,7 +36,7 @@ let operation: Promise<void> | undefined
 const legacyModels = computed(() => (eyeCandy.value?.models.length || 0) > 1)
 const selected = computed(() => eyeCandy.value?.models.find(layer => layer.id === selectedLayerId.value))
 const asset = computed(() => selected.value ? assets.value[selected.value.assetId] : undefined)
-const selectedPartIds = computed(() => partSelectionIds(asset.value?.parts, selectedPartId.value))
+const selectedPartIds = computed(() => partSelectionIds(asset.value?.parts, selectedPartId.value, asset.value?.sourceFormat))
 const previewLayers = computed(() => {
   const document = eyeCandy.value
   if (!document) return []

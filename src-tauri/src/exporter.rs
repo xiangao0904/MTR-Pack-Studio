@@ -30,8 +30,6 @@ pub struct ExportOptions {
     pub only_visible: bool,
     #[serde(default)]
     pub bbmodel_format: String,
-    #[serde(default)]
-    pub mtr4_mesh_regions: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -349,7 +347,7 @@ pub fn validate(
                             && asset.source_format == crate::domain::ModelFormat::Bbmodel;
                         if options.target == "mtr4" {
                             let body = carriage.body_models.iter().any(|body_layer| body_layer.id == layer.id);
-                            validate_mtr4_part_kinds(layer, &document, options, body, native_mtr4, &mut errors);
+                            validate_mtr4_part_kinds(layer, &document, options.only_visible, body, native_mtr4, &mut errors);
                         }
                         if options.bbmodel_format == "bbmodel" {
                             if asset.source_format == crate::domain::ModelFormat::Bbmodel {
@@ -1011,12 +1009,12 @@ fn validate_eye_candies(container: &mut Container, eye_candies: &[EyeCandyDefini
 }
 
 fn validate_mtr4_part_kinds(
-    layer: &ModelLayer, document: &ModelDocument, options: &ExportOptions,
+    layer: &ModelLayer, document: &ModelDocument, only_visible: bool,
     body: bool, native: bool, errors: &mut Vec<(String, String)>,
 ) {
     let mut kinds = Vec::new();
     for part in &document.parts {
-        if options.only_visible && layer.hidden_parts.contains(&part.id) { continue; }
+        if only_visible && layer.hidden_parts.contains(&part.id) { continue; }
         if let Some(behavior) = layer.mtr4_parts.get(&part.id) {
             if !kinds.contains(&behavior.kind) { kinds.push(behavior.kind); }
         }
@@ -1028,12 +1026,6 @@ fn validate_mtr4_part_kinds(
                 report("models.bodyRegion", "Add floor, doorway and weather-cover regions to a body model layer."),
             PartKind::Display if !native =>
                 report("models.partBehavior", "Displays require native BBMODEL export."),
-            PartKind::Floor if !native && !options.mtr4_mesh_regions =>
-                report("models.meshFloor", "Mesh floors require a build with PR #1529 and the corresponding export option."),
-            PartKind::Doorway if !native && !options.mtr4_mesh_regions =>
-                report("models.meshDoorway", "Mesh doorways require a build with PR #1529 and the corresponding export option."),
-            PartKind::WeatherCover if !options.mtr4_mesh_regions =>
-                report("models.weatherCover", "Weather cover requires a build with PR #1529 and the corresponding export option."),
             _ => {}
         }
     }
@@ -2405,7 +2397,6 @@ mod tests {
                 minecraft_version: "1.20.4".into(),
                 model_format: "obj".into(),
                 only_visible: false,
-                mtr4_mesh_regions: false,
                 bbmodel_format: String::new(),
             },
             ExportOptions {
@@ -2413,7 +2404,6 @@ mod tests {
                 minecraft_version: "1.20.1".into(),
                 model_format: "obj".into(),
                 only_visible: false,
-                mtr4_mesh_regions: false,
                 bbmodel_format: String::new(),
             },
         ] {
@@ -2606,7 +2596,7 @@ mod tests {
         assert_eq!(asset.source_format,ModelFormat::Bbmodel);fixture.finish();
     }
     #[test]
-    fn mesh_regions_resolve_obj_and_mqo_objects_and_require_the_patched_runtime() {
+    fn mesh_regions_export_automatically_for_obj_and_mqo_objects() {
         use crate::domain::Mtr4Part;
         let mut fixture = Fixture::new();
         let source = fixture.root.join("region_parts.obj");
@@ -2633,14 +2623,9 @@ mod tests {
         }
         fixture.save();
         for format in ["obj", "mqo"] {
-            let stable = options("mtr4", format);
-            let stable_issues = validate(&mut fixture.container, &stable).unwrap();
-            for field in ["models.meshFloor", "models.meshDoorway", "models.weatherCover"] {
-                assert!(stable_issues.iter().any(|issue| issue.field.as_deref() == Some(field)));
-            }
-            let patched = ExportOptions { mtr4_mesh_regions: true, ..stable };
+            let options = options("mtr4", format);
             let output = fixture.root.join(format!("{format}-regions.zip"));
-            export(&mut fixture.container, &output, &patched).unwrap();
+            export(&mut fixture.container, &output, &options).unwrap();
             let files = unzip(&output);
             let manifest = read_json(&files, MTR4_MANIFEST);
             let model = &manifest["vehicles"][0]["models"][0];
@@ -2887,7 +2872,6 @@ mod tests {
             minecraft_version: if target == "mtr4" { "1.20.4" } else { "1.20.1" }.into(),
             model_format: format.into(),
             only_visible: false,
-            mtr4_mesh_regions: false,
             bbmodel_format: String::new(),
         }
     }

@@ -22,14 +22,18 @@ const faces = ['interCarInnerSide', 'interCarInnerTop', 'interCarInnerBottom',
             @change="($event.target as HTMLInputElement).validity.valid && Number.isFinite(($event.target as HTMLInputElement).valueAsNumber) && emit('dimension', field, ($event.target as HTMLInputElement).valueAsNumber)" />
         </label>
       </div>
-      <label v-for="(face, index) in faces" :key="face">{{ t(face) }}
-        <select :value="model.textures[index] ?? ''" @focus="emit('load')" @change="emit('texture', index, ($event.target as HTMLSelectElement).value || null)">
-          <option value="">{{ t('signNoTexture') }}</option>
-          <option v-if="model.textures[index] && !textures.some(texture => texture.hash === model?.textures[index])" :value="model.textures[index]">{{ t('signCurrentTexture') }}</option>
-          <option v-for="texture in textures" :key="texture.hash" :value="texture.hash">{{ texture.name }}</option>
-        </select>
-        <button type="button" @click="emit('import', index)">{{ t('chooseTexture') }}</button>
-      </label>
+      <div v-for="(face, index) in faces" :key="face">
+        <label>{{ t(face) }}
+          <select :value="model.textures[index] ?? ''" @focus="emit('load')" @change="emit('texture', index, ($event.target as HTMLSelectElement).value || null)">
+            <option value="">{{ t('signNoTexture') }}</option>
+            <option v-if="model.textures[index] && !textures.some(texture => texture.hash === model?.textures[index])" :value="model.textures[index]">{{ t('signCurrentTexture') }}</option>
+            <option v-for="texture in textures" :key="texture.hash" :value="texture.hash">{{ texture.name }}</option>
+          </select>
+        </label>
+        <div class="inspector-actions">
+          <button type="button" class="inspector-action" @click="emit('import', index)">{{ t('chooseTexture') }}</button>
+        </div>
+      </div>
     </template>
   </section>
 </template>

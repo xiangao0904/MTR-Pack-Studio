@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildPartTree, flattenPartTree, partSelectionIds, setModelVisibility } from '../src/lib/model-tree.ts'
+import { editPartBehaviors } from '../src/lib/mtr4-vehicle.ts'
 
 const parts = [
   { id: 'a', name: 'Doors/Left' },
@@ -60,4 +61,33 @@ test('OBJ rows follow source groups and target every mesh in the selected object
   assert.deepEqual(rows.map(row => row.partIds), [['body-a', 'body-b'], ['body-c'], ['left'], ['right']])
   assert.deepEqual(partSelectionIds(parts, 'body-b'), ['body-a', 'body-b'])
   assert.deepEqual(partSelectionIds(parts, 'body-c'), ['body-c'])
+})
+
+test('assigning an OBJ object a role updates all material runs without changing other objects', () => {
+  const parts = [
+    { id: 'run-a', name: 'Threshold', objGroup: 'threshold' },
+    { id: 'run-b', name: 'Threshold', objGroup: 'threshold' },
+    { id: 'roof', name: 'Roof', objGroup: 'roof' },
+  ]
+  const ids = partSelectionIds(parts, buildPartTree(parts, 'obj')[0].id)
+  assert.deepEqual(ids, ['run-a', 'run-b'])
+  const saved = { 'run-a': { positions: [[1, 2, 3]] }, roof: { kind: 'WEATHER_COVER' } }
+  const changed = editPartBehaviors(saved, ids, { kind: 'DOORWAY' })
+  assert.deepEqual(changed, {
+    'run-a': { positions: [[1, 2, 3]], kind: 'DOORWAY' },
+    'run-b': { kind: 'DOORWAY' },
+    roof: { kind: 'WEATHER_COVER' },
+  })
+  assert.deepEqual(editPartBehaviors(changed, ids), { roof: saved.roof })
+})
+
+test('MQO objects keep all material runs together and retain separate objects with the same name', () => {
+  const parts = [
+    { id: 'part-0-default', name: 'Door' }, { id: 'part-0-1', name: 'Door' },
+    { id: 'part-2-0', name: 'Door' },
+  ]
+  const rows = buildPartTree(parts, 'mqo')
+  assert.deepEqual(rows.map(row => row.partIds), [['part-0-default', 'part-0-1'], ['part-2-0']])
+  assert.deepEqual(partSelectionIds(parts, rows[0].id, 'mqo'), rows[0].partIds)
+  assert.deepEqual(partSelectionIds(parts, 'part-0-1', 'mqo'), rows[0].partIds)
 })

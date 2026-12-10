@@ -35,7 +35,7 @@ let alive = true
 let operation: Promise<void> | undefined
 const selected = computed(() => rail.value?.models.find(layer => layer.id === selectedLayerId.value))
 const asset = computed(() => selected.value ? assets.value[selected.value.assetId] : undefined)
-const selectedPartIds = computed(() => partSelectionIds(asset.value?.parts, selectedPartId.value))
+const selectedPartIds = computed(() => partSelectionIds(asset.value?.parts, selectedPartId.value, asset.value?.sourceFormat))
 const count = computed(() => Math.min(50, Math.max(1, Math.floor(Number(repeats.value) || 1))))
 const previewLayers = computed(() => {
   const document = rail.value

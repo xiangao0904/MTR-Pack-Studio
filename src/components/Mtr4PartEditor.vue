@@ -3,7 +3,10 @@ import type { MessageKey } from '../i18n'
 import { t } from '../i18n'
 import { displayOptions, displayTypes, partConditions, partKinds, type Mtr4Part, type PartPosition } from '../lib/mtr4-vehicle'
 
-const props = defineProps<{ behavior?: Mtr4Part; nativeModel: boolean; bodyModel: boolean }>()
+const props = defineProps<{
+  name: string; behavior?: Mtr4Part; mixedKind: boolean; mixedCondition: boolean; configured: boolean
+  nativeModel: boolean; bodyModel: boolean
+}>()
 const emit = defineEmits<{ update: [patch: Mtr4Part]; reset: [] }>()
 const kindLabels = ['partNormal', 'partDisplay', 'partFloor', 'partDoorway', 'partWeatherCover'] as const
 const conditionLabels = ['partNormal', 'conditionDepot', 'conditionForwards', 'conditionBackwards',
@@ -66,8 +69,10 @@ function toggleDisplayOption(option: typeof displayOptions[number], checked: boo
 <template>
   <section class="inspector-section">
     <h2>{{ t('mtr4Behavior') }}</h2>
+    <p class="inspector-hint object-name" :title="name">{{ name }}</p>
     <label>{{ t('partKind') }}
-      <select :value="behavior?.kind ?? 'NORMAL'" @change="emit('update', { kind: ($event.target as HTMLSelectElement).value as Mtr4Part['kind'] })">
+      <select :value="mixedKind ? 'mixed' : (behavior?.kind ?? 'NORMAL')" @change="emit('update', { kind: ($event.target as HTMLSelectElement).value as Mtr4Part['kind'] })">
+        <option v-if="mixedKind" value="mixed" disabled>{{ t('mixedPartSettings') }}</option>
         <option v-for="(kind, index) in partKinds" :key="kind" :value="kind" :disabled="!canSetKind(kind)">{{ t(kindLabels[index]!) }}</option>
       </select>
     </label>
@@ -76,11 +81,12 @@ function toggleDisplayOption(option: typeof displayOptions[number], checked: boo
     <p v-if="behavior?.kind === 'DOORWAY' && !nativeModel" class="inspector-hint">{{ t('meshDoorwayHint') }}</p>
     <p v-if="behavior?.kind === 'FLOOR'" class="inspector-hint">{{ t('customFloorDoorwayHint') }}</p>
     <label>{{ t('partCondition') }}
-      <select :value="behavior?.condition ?? 'NORMAL'" @change="emit('update', { condition: ($event.target as HTMLSelectElement).value as Mtr4Part['condition'] })">
+      <select :value="mixedCondition ? 'mixed' : (behavior?.condition ?? 'NORMAL')" @change="emit('update', { condition: ($event.target as HTMLSelectElement).value as Mtr4Part['condition'] })">
+        <option v-if="mixedCondition" value="mixed" disabled>{{ t('mixedPartSettings') }}</option>
         <option v-for="(condition, index) in partConditions" :key="condition" :value="condition">{{ t(conditionLabels[index]!) }}</option>
       </select>
     </label>
-    <template v-if="behavior?.kind === 'DISPLAY'">
+    <template v-if="!mixedKind && behavior?.kind === 'DISPLAY'">
       <label>{{ t('displayMode') }}
         <select :value="behavior.displayType ?? 'DESTINATION'" @change="emit('update', { displayType: ($event.target as HTMLSelectElement).value as Mtr4Part['displayType'] })">
           <option v-for="(mode, index) in displayTypes" :key="mode" :value="mode">{{ t(displayLabels[index]!) }}</option>
@@ -122,6 +128,6 @@ function toggleDisplayOption(option: typeof displayOptions[number], checked: boo
         </label>
       </div>
     </details>
-    <button v-if="behavior" type="button" @click="emit('reset')">{{ t('resetPartBehavior') }}</button>
+    <button v-if="configured" type="button" class="inspector-action" @click="emit('reset')">{{ t('resetPartBehavior') }}</button>
   </section>
 </template>

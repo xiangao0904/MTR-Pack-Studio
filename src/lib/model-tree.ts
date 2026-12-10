@@ -27,12 +27,18 @@ export function setModelVisibility(layers: ModelLayer[], targets: VisibilityTarg
   }
 }
 
-/** Preserve explicit paths; collect repeated name prefixes for flat mesh formats. */
+function objectId(part: ModelPartSummary, format?: ModelFormat): string {
+  // MQO IDs share the source object's index across material runs.
+  if (format === 'mqo') return part.id.match(/^part-\d+(?=-(?:default|\d+)$)/)?.[0] ?? part.id
+  return part.objGroup ?? part.id
+}
+
+/** Preserve source objects and organize other parts by their name paths. */
 export function buildPartTree(parts: ModelPartSummary[], format?: ModelFormat): PartTreeNode[] {
-  if (format === 'obj') {
+  if (format === 'obj' || format === 'mqo') {
     const groups = new Map<string, PartTreeNode>()
     for (const part of parts) {
-      const id = part.objGroup ?? part.id
+      const id = objectId(part, format)
       const node = groups.get(id)
       if (node) node.partIds.push(part.id)
       else groups.set(id, { id, name: part.name, partIds: [part.id], children: [] })
@@ -58,12 +64,13 @@ export function buildPartTree(parts: ModelPartSummary[], format?: ModelFormat): 
   return roots
 }
 
-export function partSelectionIds(parts: ModelPartSummary[] | undefined, partId: string): string[] {
+export function partSelectionIds(parts: ModelPartSummary[] | undefined, partId: string, format?: ModelFormat): string[] {
   if (!partId) return []
   if (!parts) return [partId]
-  const group = parts.find(part => part.id === partId)?.objGroup
-  if (group === undefined) return [partId]
-  return parts.filter(part => part.objGroup === group).map(part => part.id)
+  const selected = parts.find(part => part.id === partId)
+  const group = selected ? objectId(selected, format) : partId
+  const matches = parts.filter(part => objectId(part, format) === group)
+  return matches.length ? matches.map(part => part.id) : [partId]
 }
 
 export function flattenPartTree(nodes: PartTreeNode[], collapsed: Set<string>, query = '', depth = 0): (PartTreeNode & { depth: number })[] {

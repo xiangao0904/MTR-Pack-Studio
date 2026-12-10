@@ -44,6 +44,15 @@ export interface InterCarModel {
   textures: (string | null)[]
 }
 
+export function editPartBehaviors(behaviors: Record<string, Mtr4Part> | undefined, ids: string[], patch?: Mtr4Part) {
+  const updated = { ...behaviors }
+  for (const id of ids) {
+    if (patch) updated[id] = { ...updated[id], ...patch }
+    else delete updated[id]
+  }
+  return Object.keys(updated).length ? updated : undefined
+}
+
 export function newInterCarModel(): InterCarModel {
   return { width: 1.5, height: 2.25, yOffset: 1, zOffset: 0.5, textures: Array(6).fill(null) }
 }
