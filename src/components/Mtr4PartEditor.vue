@@ -31,7 +31,7 @@ function canSetKind(kind: typeof partKinds[number]) {
   switch (kind) {
     case 'NORMAL': return true
     case 'DISPLAY': return props.nativeModel
-    case 'DOORWAY': return props.nativeModel && props.bodyModel
+    case 'DOORWAY':
     case 'FLOOR':
     case 'WEATHER_COVER': return props.bodyModel
   }
@@ -72,7 +72,8 @@ function toggleDisplayOption(option: typeof displayOptions[number], checked: boo
       </select>
     </label>
     <p v-if="!nativeModel" class="inspector-hint">{{ t('displayNativeHint') }}</p>
-    <p v-if="behavior?.kind === 'WEATHER_COVER' || (behavior?.kind === 'FLOOR' && !nativeModel)" class="inspector-hint">{{ t('meshRegionPartHint') }}</p>
+    <p v-if="behavior?.kind === 'WEATHER_COVER' || (!nativeModel && (behavior?.kind === 'FLOOR' || behavior?.kind === 'DOORWAY'))" class="inspector-hint">{{ t('meshRegionPartHint') }}</p>
+    <p v-if="behavior?.kind === 'DOORWAY' && !nativeModel" class="inspector-hint">{{ t('meshDoorwayHint') }}</p>
     <p v-if="behavior?.kind === 'FLOOR'" class="inspector-hint">{{ t('customFloorDoorwayHint') }}</p>
     <label>{{ t('partCondition') }}
       <select :value="behavior?.condition ?? 'NORMAL'" @change="emit('update', { condition: ($event.target as HTMLSelectElement).value as Mtr4Part['condition'] })">

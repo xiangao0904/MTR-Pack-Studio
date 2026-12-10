@@ -349,7 +349,7 @@ pub fn validate(
                             && asset.source_format == crate::domain::ModelFormat::Bbmodel;
                         if options.target == "mtr4" {
                             let body = carriage.body_models.iter().any(|body_layer| body_layer.id == layer.id);
-                            validate_mtr4_part_kinds(layer, &asset, &document, options, body, native_mtr4, &mut errors);
+                            validate_mtr4_part_kinds(layer, &document, options, body, native_mtr4, &mut errors);
                         }
                         if options.bbmodel_format == "bbmodel" {
                             if asset.source_format == crate::domain::ModelFormat::Bbmodel {
@@ -1011,7 +1011,7 @@ fn validate_eye_candies(container: &mut Container, eye_candies: &[EyeCandyDefini
 }
 
 fn validate_mtr4_part_kinds(
-    layer: &ModelLayer, asset: &AssetDefinition, document: &ModelDocument, options: &ExportOptions,
+    layer: &ModelLayer, document: &ModelDocument, options: &ExportOptions,
     body: bool, native: bool, errors: &mut Vec<(String, String)>,
 ) {
     let mut kinds = Vec::new();
@@ -1021,21 +1021,19 @@ fn validate_mtr4_part_kinds(
             if !kinds.contains(&behavior.kind) { kinds.push(behavior.kind); }
         }
     }
-    let obj = options.model_format == "obj"
-        || (asset.source_format == crate::domain::ModelFormat::Bbmodel && options.bbmodel_format == "obj");
     let mut report = |field: &str, message: &str| errors.push((field.into(), message.into()));
     for kind in kinds {
         match kind {
             PartKind::Floor | PartKind::Doorway | PartKind::WeatherCover if !body =>
                 report("models.bodyRegion", "Add floor, doorway and weather-cover regions to a body model layer."),
-            PartKind::Display | PartKind::Doorway if !native =>
-                report("models.partBehavior", "Displays and doorways require native BBMODEL export."),
+            PartKind::Display if !native =>
+                report("models.partBehavior", "Displays require native BBMODEL export."),
             PartKind::Floor if !native && !options.mtr4_mesh_regions =>
-                report("models.objFloor", "OBJ floors require a build with PR #1529 and the corresponding export option."),
+                report("models.meshFloor", "Mesh floors require a build with PR #1529 and the corresponding export option."),
+            PartKind::Doorway if !native && !options.mtr4_mesh_regions =>
+                report("models.meshDoorway", "Mesh doorways require a build with PR #1529 and the corresponding export option."),
             PartKind::WeatherCover if !options.mtr4_mesh_regions =>
                 report("models.weatherCover", "Weather cover requires a build with PR #1529 and the corresponding export option."),
-            PartKind::Floor | PartKind::WeatherCover if !native && !obj =>
-                report("models.meshRegionFormat", "Select OBJ for mesh floors and weather covers, or keep the original BBMODEL."),
             _ => {}
         }
     }
@@ -2608,7 +2606,7 @@ mod tests {
         assert_eq!(asset.source_format,ModelFormat::Bbmodel);fixture.finish();
     }
     #[test]
-    fn obj_mesh_regions_resolve_exported_groups_and_require_the_patched_runtime() {
+    fn mesh_regions_resolve_obj_and_mqo_objects_and_require_the_patched_runtime() {
         use crate::domain::Mtr4Part;
         let mut fixture = Fixture::new();
         let source = fixture.root.join("region_parts.obj");
@@ -2616,6 +2614,7 @@ mod tests {
             "o shell\nv 0 0 0\nv 1 0 0\nv 0 2 0\nf 1 2 3\n",
             "o floor\nv 0 1 0\nv 2 1.25 0\nv 0 1 3\nf 4 5 6\n",
             "o cover\nv 0 3 0\nv 2 3 0\nv 0 3 3\nf 7 8 9\n",
+            "o doorway\nv 2 1 0\nv 3 1 0\nv 2 1 1\nf 10 11 12\n",
         )).unwrap();
         let asset = crate::import_model_asset_into(&mut fixture.container, &source, &BTreeMap::new()).unwrap();
         let layer = &mut fixture.train.carriages[0].body_models[0];
@@ -2623,7 +2622,7 @@ mod tests {
         layer.part_rules.clear();
         layer.part_transforms.clear();
         layer.material_bindings.clear();
-        for (name, kind) in [("floor", PartKind::Floor), ("cover", PartKind::WeatherCover)] {
+        for (name, kind) in [("floor", PartKind::Floor), ("cover", PartKind::WeatherCover), ("doorway", PartKind::Doorway)] {
             let part = asset.parts.iter().find(|part| part.name == name).unwrap();
             layer.mtr4_parts.insert(part.id.clone(), Mtr4Part {
                 kind,
@@ -2633,32 +2632,39 @@ mod tests {
             });
         }
         fixture.save();
-        let stable = options("mtr4", "obj");
-        let stable_issues = validate(&mut fixture.container, &stable).unwrap();
-        assert!(stable_issues.iter().any(|issue| issue.field.as_deref() == Some("models.objFloor")));
-        assert!(stable_issues.iter().any(|issue| issue.field.as_deref() == Some("models.weatherCover")));
-        let patched = ExportOptions { mtr4_mesh_regions: true, ..stable };
-        let mqo = ExportOptions { model_format: "mqo".into(), ..patched.clone() };
-        let mqo_issues = validate(&mut fixture.container, &mqo).unwrap();
-        assert!(mqo_issues.iter().any(|issue| issue.field.as_deref() == Some("models.meshRegionFormat")));
-        let output = fixture.root.join("obj-regions.zip");
-        export(&mut fixture.container, &output, &patched).unwrap();
-        let files = unzip(&output);
-        let manifest = read_json(&files, MTR4_MANIFEST);
-        let model = &manifest["vehicles"][0]["models"][0];
-        let obj = std::str::from_utf8(&files[&resource_path(model["modelResource"].as_str().unwrap())]).unwrap();
-        let properties = read_json(&files, &resource_path(model["modelPropertiesResource"].as_str().unwrap()));
-        let positions = read_json(&files, &resource_path(model["positionDefinitionsResource"].as_str().unwrap()));
-        let parts = properties["parts"].as_array().unwrap();
-        assert!(parts.iter().any(|part| part["type"] == "NORMAL"));
-        for kind in ["FLOOR", "WEATHER_COVER"] {
-            let part = parts.iter().find(|part| part["type"] == kind).unwrap();
-            let name = part["names"][0].as_str().unwrap();
-            assert!(obj.contains(&format!("o {name}\ng {name}\n")));
-            let definition = positions["positionDefinitions"].as_array().unwrap().iter()
-                .find(|definition| definition["name"] == part["positionDefinitions"][0]).unwrap();
-            assert_eq!(definition["positions"][0]["x"], 16.0);
-            assert_eq!(definition["positionsFlipped"][0]["z"], 32.0);
+        for format in ["obj", "mqo"] {
+            let stable = options("mtr4", format);
+            let stable_issues = validate(&mut fixture.container, &stable).unwrap();
+            for field in ["models.meshFloor", "models.meshDoorway", "models.weatherCover"] {
+                assert!(stable_issues.iter().any(|issue| issue.field.as_deref() == Some(field)));
+            }
+            let patched = ExportOptions { mtr4_mesh_regions: true, ..stable };
+            let output = fixture.root.join(format!("{format}-regions.zip"));
+            export(&mut fixture.container, &output, &patched).unwrap();
+            let files = unzip(&output);
+            let manifest = read_json(&files, MTR4_MANIFEST);
+            let model = &manifest["vehicles"][0]["models"][0];
+            let model_resource = model["modelResource"].as_str().unwrap();
+            assert!(model_resource.ends_with(&format!(".{format}")));
+            let geometry = std::str::from_utf8(&files[&resource_path(model_resource)]).unwrap();
+            let properties = read_json(&files, &resource_path(model["modelPropertiesResource"].as_str().unwrap()));
+            let positions = read_json(&files, &resource_path(model["positionDefinitionsResource"].as_str().unwrap()));
+            let parts = properties["parts"].as_array().unwrap();
+            assert!(parts.iter().any(|part| part["type"] == "NORMAL"));
+            for kind in ["FLOOR", "DOORWAY", "WEATHER_COVER"] {
+                let part = parts.iter().find(|part| part["type"] == kind).unwrap();
+                let name = part["names"][0].as_str().unwrap();
+                if format == "obj" {
+                    assert!(geometry.contains(&format!("o {name}\ng {name}\n")));
+                } else {
+                    assert!(geometry.contains(&format!("Object \"{name}\" {{")));
+                    assert!(geometry.lines().any(|line| line.trim() == "200 125 0"));
+                }
+                let definition = positions["positionDefinitions"].as_array().unwrap().iter()
+                    .find(|definition| definition["name"] == part["positionDefinitions"][0]).unwrap();
+                assert_eq!(definition["positions"][0]["x"], 16.0);
+                assert_eq!(definition["positionsFlipped"][0]["z"], 32.0);
+            }
         }
         fixture.finish();
     }

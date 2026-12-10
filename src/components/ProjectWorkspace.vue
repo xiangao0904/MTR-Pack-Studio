@@ -147,9 +147,9 @@ function exportIssueMessage(issue: ValidationIssue) {
   switch (issue.field) {
     case 'models.partBehavior': return t('displayNativeHint')
     case 'models.bodyRegion': return t('meshRegionBodyOnly')
-    case 'models.objFloor': return t('objFloorRequiresPatch')
+    case 'models.meshFloor': return t('meshFloorRequiresPatch')
+    case 'models.meshDoorway': return t('meshDoorwayRequiresPatch')
     case 'models.weatherCover': return t('weatherCoverRequiresPatch')
-    case 'models.meshRegionFormat': return t('meshRegionRequiresObj')
     case 'models.mtr4Settings': return t('mtr4SettingsOnly')
     case 'models.interCar': return t('interCarInvalid')
     case 'models.renderStage.nteRequiresObj': return t('nteExteriorTranslucencyRequiresObj')
