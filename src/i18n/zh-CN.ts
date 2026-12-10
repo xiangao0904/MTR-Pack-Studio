@@ -1,6 +1,15 @@
 import type { en } from './en.ts'
 
 export const zhCN = {
+  partWeatherCover: "遮雨区域",
+  mtr4MeshRegionsExport: "OBJ 区域与遮雨",
+  mtr4MeshRegionsExportHint: "需要包含 PR #1529 的 MTR 4 构建。正式版 4.0.5 请保持关闭。",
+  meshRegionPartHint: "导出时启用「OBJ 区域与遮雨」，并使用包含 PR #1529 的 MTR 构建。需要显示这一表面时，请单独保留可见网格。",
+  customFloorDoorwayHint: "请在 BBMODEL 车身层定义上下车门口。定义自定义地板后，游戏不再生成默认门口。",
+  meshRegionBodyOnly: "请把地板、门口和遮雨区域加到车身模型层。",
+  objFloorRequiresPatch: "使用包含 PR #1529 的 MTR 构建并启用「OBJ 区域与遮雨」，或把地板保留为原生 BBMODEL。",
+  weatherCoverRequiresPatch: "使用包含 PR #1529 的 MTR 构建，并启用「OBJ 区域与遮雨」。",
+  meshRegionRequiresObj: "请将网格地板与遮雨区域导出为 OBJ，或保留原始 BBMODEL。",
   displayXPad: "水平留白",
   displayYPad: "垂直留白",
   displayLineHeight: "最大行高",
@@ -70,7 +79,7 @@ export const zhCN = {
   displayDefault: "非运营时文字",
   displayLatinColor: "非中日韩文字颜色",
   displayCjkColor: "中日韩文字颜色",
-  displayNativeHint: "显示屏、地板和车门通道需要使用 Blockbench 模型并以 BBMODEL 导出。",
+  displayNativeHint: "显示屏和车门通道需要使用 Blockbench 模型并以 BBMODEL 导出。",
   partPositions: "实例位置",
   partFlippedPositions: "翻转实例位置",
   partPositionsHint: "每行输入一个 x, y, z 坐标，单位为 MTR 模型像素（16 像素为 1 米）。两栏都留空时，部件保留在原点。",

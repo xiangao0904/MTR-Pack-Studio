@@ -160,7 +160,7 @@ pub struct Mtr4Part {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PartKind { #[default] Normal, Display, Floor, Doorway }
+pub enum PartKind { #[default] Normal, Display, Floor, Doorway, WeatherCover }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

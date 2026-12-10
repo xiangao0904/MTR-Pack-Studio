@@ -3,9 +3,9 @@ import type { MessageKey } from '../i18n'
 import { t } from '../i18n'
 import { displayOptions, displayTypes, partConditions, partKinds, type Mtr4Part, type PartPosition } from '../lib/mtr4-vehicle'
 
-const props = defineProps<{ behavior?: Mtr4Part; nativeModel: boolean }>()
+const props = defineProps<{ behavior?: Mtr4Part; nativeModel: boolean; bodyModel: boolean }>()
 const emit = defineEmits<{ update: [patch: Mtr4Part]; reset: [] }>()
-const kindLabels = ['partNormal', 'partDisplay', 'partFloor', 'partDoorway'] as const
+const kindLabels = ['partNormal', 'partDisplay', 'partFloor', 'partDoorway', 'partWeatherCover'] as const
 const conditionLabels = ['partNormal', 'conditionDepot', 'conditionForwards', 'conditionBackwards',
   'conditionClosed', 'conditionOpened', 'conditionChristmasRed', 'conditionChristmasYellow',
   'conditionChristmasGreen', 'conditionChristmasBlue'] as const
@@ -26,6 +26,16 @@ const timingFields = [
   ['closingFrom', 'doorClosingFrom'], ['closingUntil', 'doorClosingUntil'],
   ['flashOn', 'doorFlashOn'], ['flashOff', 'doorFlashOff'],
 ] as const satisfies readonly [keyof Mtr4Part, MessageKey][]
+
+function canSetKind(kind: typeof partKinds[number]) {
+  switch (kind) {
+    case 'NORMAL': return true
+    case 'DISPLAY': return props.nativeModel
+    case 'DOORWAY': return props.nativeModel && props.bodyModel
+    case 'FLOOR':
+    case 'WEATHER_COVER': return props.bodyModel
+  }
+}
 
 function changePositions(field: typeof positionFields[number][0], input: HTMLTextAreaElement) {
   const positions: PartPosition[] = []
@@ -58,10 +68,12 @@ function toggleDisplayOption(option: typeof displayOptions[number], checked: boo
     <h2>{{ t('mtr4Behavior') }}</h2>
     <label>{{ t('partKind') }}
       <select :value="behavior?.kind ?? 'NORMAL'" @change="emit('update', { kind: ($event.target as HTMLSelectElement).value as Mtr4Part['kind'] })">
-        <option v-for="(kind, index) in partKinds" :key="kind" :value="kind" :disabled="!nativeModel && kind !== 'NORMAL'">{{ t(kindLabels[index]!) }}</option>
+        <option v-for="(kind, index) in partKinds" :key="kind" :value="kind" :disabled="!canSetKind(kind)">{{ t(kindLabels[index]!) }}</option>
       </select>
     </label>
     <p v-if="!nativeModel" class="inspector-hint">{{ t('displayNativeHint') }}</p>
+    <p v-if="behavior?.kind === 'WEATHER_COVER' || (behavior?.kind === 'FLOOR' && !nativeModel)" class="inspector-hint">{{ t('meshRegionPartHint') }}</p>
+    <p v-if="behavior?.kind === 'FLOOR'" class="inspector-hint">{{ t('customFloorDoorwayHint') }}</p>
     <label>{{ t('partCondition') }}
       <select :value="behavior?.condition ?? 'NORMAL'" @change="emit('update', { condition: ($event.target as HTMLSelectElement).value as Mtr4Part['condition'] })">
         <option v-for="(condition, index) in partConditions" :key="condition" :value="condition">{{ t(conditionLabels[index]!) }}</option>

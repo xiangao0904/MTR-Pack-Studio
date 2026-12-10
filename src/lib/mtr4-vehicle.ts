@@ -1,4 +1,4 @@
-export const partKinds = ['NORMAL', 'DISPLAY', 'FLOOR', 'DOORWAY'] as const
+export const partKinds = ['NORMAL', 'DISPLAY', 'FLOOR', 'DOORWAY', 'WEATHER_COVER'] as const
 export const partConditions = [
   'NORMAL', 'AT_DEPOT', 'ON_ROUTE_FORWARDS', 'ON_ROUTE_BACKWARDS', 'DOORS_CLOSED', 'DOORS_OPENED',
   'CHRISTMAS_LIGHT_RED', 'CHRISTMAS_LIGHT_YELLOW', 'CHRISTMAS_LIGHT_GREEN', 'CHRISTMAS_LIGHT_BLUE',

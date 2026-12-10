@@ -37,7 +37,7 @@ export interface ModelCatalogItem { id: string; name: string; sourceFormat: Mode
 export interface TextureCatalogItem { hash: string; name: string; width: number; height: number; references: string[] }
 export interface AssetCatalog { models: ModelCatalogItem[]; textures: TextureCatalogItem[] }
 export interface ImportAnalysis { format: ModelFormat; missingDependencies: string[]; parts: ModelPartSummary[]; warnings: string[] }
-export interface ExportOptions { target: 'mtr4' | 'mtr3_nte'; minecraftVersion: string; modelFormat: 'obj' | 'mqo'; onlyVisible?: boolean; bbmodelFormat?: 'obj' | 'bbmodel' }
+export interface ExportOptions { target: 'mtr4' | 'mtr3_nte'; minecraftVersion: string; modelFormat: 'obj' | 'mqo'; onlyVisible?: boolean; bbmodelFormat?: 'obj' | 'bbmodel'; mtr4MeshRegions?: boolean }
 export interface ValidationIssue { severity: 'error' | 'warning'; message: string; content?: ContentIdentity; trainId?: string; railId?: string; signId?: string; eyeCandyId?: string; carriageId?: string; layerId?: string | null; field?: string }
 export interface ExportReport { path: string; fileCount: number; warnings: ValidationIssue[] }
 
